@@ -1,25 +1,7 @@
 package br.leitorecu
 
-/**
- * Log da comunicação (últimas ~600 linhas): etapas da conexão e os comandos "de verdade" (inicialização, falhas,
- * identificação). As leituras do Painel não entram, para não encher. Aparece em Diag. → Log da comunicação.
- */
-object CommLog {
-    private val lines = ArrayDeque<String>()
-    private val fmt = java.text.SimpleDateFormat("HH:mm:ss.SSS", java.util.Locale.US)
-
-    @Synchronized fun add(s: String) {
-        val t = fmt.format(java.util.Date())
-        for (l in s.split("\n")) lines.addLast("$t  $l")
-        while (lines.size > 600) lines.removeFirst()
-    }
-
-    @Synchronized fun text(): String = lines.joinToString("\n")
-    @Synchronized fun clear() = lines.clear()
-}
-
 /** Driver ELM327 + serviços KWP2000 usados pela SIM 32 do Clio. */
-class Elm327(private val link: Link, private val log: (String) -> Unit = { CommLog.add(it) }) {
+class Elm327(private val link: Link, private val log: (String) -> Unit) {
     var version = ""
     var protocolName = ""
 
@@ -43,44 +25,17 @@ class Elm327(private val link: Link, private val log: (String) -> Unit = { CommL
         Thread.sleep(300)
         version = z.firstOrNull { "ELM" in it.uppercase() } ?: z.joinToString(" ")
         for (c in listOf("ATE0", "ATL0", "ATS0", "ATH0", "ATAT1")) send(c)
-        // automático (2x), CAN 11 bits 500k (carros OBDBr-2, ex.: Logan 2015) e KWP rápido (Clio SIM 32)
-        val protos = listOf("0", "0", "6", "5")
-        for ((i, p) in protos.withIndex()) {
-            status("Conectando na central (tentativa ${i + 1}/${protos.size})...")
+        for ((i, p) in listOf("0", "0", "5").withIndex()) {
+            status("Conectando na central (tentativa ${i + 1}/3)...")
             send("ATPC")
             send("ATSP$p")
-            val r = hexLines(send("0100", 20000))
-            if (r.any { "4100" in it }) {
+            if (hexLines(send("0100", 20000)).any { "4100" in it }) {
                 protocolName = send("ATDP").joinToString(" ")
-                supported.clear()
-                addSupported(0x00, r)
-                // próximas faixas de PIDs (0x21–0x40, 0x41–0x60) só se a anterior disser que existem
-                for (base in listOf(0x20, 0x40)) {
-                    if (base !in supported) break
-                    addSupported(base, hexLines(send("01%02X".format(base), 3000)))
-                }
                 return true
             }
             Thread.sleep(1500)
         }
         return false
-    }
-
-    /** PIDs do modo 01 que a central diz suportar (vazio no Clio: a SIM 32 responde 0100 sem nenhum PID). */
-    val supported = HashSet<Int>()
-
-    /** Central com OBD2 padrão de verdade (rotação no modo 01). */
-    val hasStandardObd get() = 0x0C in supported
-
-    val isCan get() = "15765" in protocolName || "CAN" in protocolName.uppercase()
-
-    private fun addSupported(base: Int, lines: List<String>) {
-        val tag = "41%02X".format(base)
-        val l = lines.firstOrNull { tag in it } ?: return
-        val d = l.substring(l.indexOf(tag) + 4)
-        if (d.length < 8) return
-        val bits = d.substring(0, 8).toLong(16)
-        for (i in 0 until 32) if (bits and (1L shl (31 - i)) != 0L) supported.add(base + i + 1)
     }
 
     /**
@@ -105,12 +60,9 @@ class Elm327(private val link: Link, private val log: (String) -> Unit = { CommL
     }
 
     /** Serviço Renault 21 (ReadDataByLocalIdentifier): devolve os bytes depois de "61 xx". */
-    fun renaultRead(lid: Int, quiet: Boolean = true): ByteArray? = read("21%02X".format(lid), "61%02X".format(lid), quiet)
-
-    /** OBD2 padrão, modo 01 (dados ao vivo): devolve os bytes depois de "41 xx". */
-    fun obdRead(pid: Int, quiet: Boolean = true): ByteArray? = read("01%02X".format(pid), "41%02X".format(pid), quiet)
-
-    private fun read(base: String, target: String, quiet: Boolean): ByteArray? {
+    fun renaultRead(lid: Int, quiet: Boolean = true): ByteArray? {
+        val target = "61%02X".format(lid)
+        val base = "21%02X".format(lid)
         val t0 = System.currentTimeMillis()
         var r: ByteArray? = null
         if (oneResponse != false) {
@@ -165,89 +117,10 @@ class Elm327(private val link: Link, private val log: (String) -> Unit = { CommL
         return "$hex\n\"$ascii\""
     }
 
-    /** Modo 09 (OBD2 padrão): 02 = VIN, 04 = calibração, 0A = nome da central. Texto ASCII ou null. */
-    /**
-     * Junta as respostas CAN do ELM327 (cabeçalhos desligados) em mensagens inteiras, UMA POR MÓDULO:
-     *   quadro único:   "43 01 01 33"                         -> "43010133"
-     *   vários quadros: "00A" / "0: 43 03 01 33 01" / "1: 71 ..." -> "430301330171..." cortado no tamanho (0x00A bytes)
-     * Antes as respostas de módulos diferentes eram emendadas e os códigos saíam embaralhados.
-     */
-    private fun canMessages(raw: List<String>): List<String> {
-        val out = ArrayList<String>()
-        var cur: StringBuilder? = null
-        var want = 0
-        fun flush() { cur?.let { out.add(it.toString().take(want * 2)) }; cur = null }
-        for (l0 in raw) {
-            val l = l0.replace(" ", "").uppercase()
-            when {
-                Regex("^[0-9A-F]{3}$").matches(l) -> { flush(); cur = StringBuilder(); want = l.toInt(16) }
-                Regex("^[0-9A-F]:[0-9A-F]+$").matches(l) && cur != null -> cur!!.append(l.substring(2))
-                l.isNotEmpty() && l.all { it in "0123456789ABCDEF" } -> { flush(); out.add(l) }
-            }
-        }
-        flush()
-        return out
-    }
-
-    fun mode09(info: Int): String? {
-        val tag = "49%02X".format(info)
-        val raw = send("09%02X".format(info), 5000)
-        val sb = StringBuilder()
-        if (isCan) {
-            val m = canMessages(raw).firstOrNull { it.startsWith(tag) } ?: return null
-            sb.append(m.substring(6))                 // pula 49 xx e o byte de quantidade
-        } else {
-            for (l in hexLines(raw)) {                // linha K: uma mensagem por linha, com número de sequência
-                val i = l.indexOf(tag)
-                if (i >= 0) sb.append(l.substring(i + 6))
-            }
-        }
-        val h = sb.toString().let { it.substring(0, it.length / 2 * 2) }
-        if (h.isEmpty()) return null
-        val txt = hexToBytes(h).map { it.toInt() and 0xFF }.filter { it in 33..126 }.map { it.toChar() }.joinToString("")
-        return txt.ifEmpty { null }
-    }
-
-    /** Identificação de uma central OBD2 padrão (modo 09). */
-    fun obdIdent(): List<Pair<String, String>> = listOf(
-        "Chassi (VIN)" to (mode09(0x02) ?: "não informado"),
-        "Calibração (CALID)" to (mode09(0x04) ?: "não informado"),
-        "Nome da central" to (mode09(0x0A) ?: "não informado"),
-        "PIDs suportados (modo 01)" to supported.sorted().joinToString(" ") { "%02X".format(it) },
-    )
-
-    /** Resposta bruta do último pedido de falhas (para mostrar quando algo dá errado). */
-    var lastRaw = ""; private set
-
-    /** Resposta negativa "7F <serviço> <motivo>" traduzida, ou null. */
-    private fun negative(raw: List<String>, service: String): String? {
-        val all = (if (isCan) canMessages(raw) else hexLines(raw))
-        val m = all.firstOrNull { it.startsWith("7F$service") } ?: return null
-        val code = m.substring(4).take(2)
-        return when (code) {
-            "22" -> "a central recusou: condições não corretas (7F $service 22). Desligue o MOTOR e deixe só a ignição ligada."
-            "11", "12" -> "a central não aceita esse pedido (7F $service $code)."
-            "31" -> "pedido fora da faixa (7F $service 31)."
-            "33" -> "acesso negado (7F $service 33)."
-            "78" -> "a central pediu para esperar e não terminou (7F $service 78)."
-            else -> "a central recusou (7F $service $code)."
-        }
-    }
-
-    /**
-     * Códigos de falha: 03 = armazenados, 07 = pendentes, 0A = permanentes (OBDBr-2: só somem sozinhos, depois de a
-     * central conferir que o defeito acabou; o "apagar" não tira).
-     * No CAN cada módulo responde "43 <quantidade> <códigos...>"; na linha K, "43 <3 códigos>" por linha.
-     */
     fun readDtcs(mode: String): List<String> {
-        val resp = (mode.toInt(16) + 0x40).let { "%02X".format(it) }
+        val resp = if (mode == "03") "43" else "47"
         val out = mutableListOf<String>()
-        val raw = send(mode, 10000)
-        lastRaw = raw.joinToString(" | ").ifEmpty { "(sem resposta)" }
-        val msgs = if (isCan) canMessages(raw).filter { it.startsWith(resp) && it.length >= 4 }
-            .map { resp + it.substring(4) }           // tira o byte de quantidade
-        else hexLines(raw)
-        for (h in msgs) {
+        for (h in hexLines(send(mode, 10000))) {
             if (!h.startsWith(resp)) continue
             val body = h.substring(2)
             var j = 0
@@ -257,18 +130,10 @@ class Elm327(private val link: Link, private val log: (String) -> Unit = { CommL
                 j += 4
             }
         }
-        negative(raw, mode)?.let { lastRaw = it + "\nResposta: " + lastRaw }
         return out
     }
 
-    /** Apaga as falhas (modo 04). null = apagou; senão o motivo. */
-    fun clearDtcs(): String? {
-        val raw = send("04", 10000)
-        lastRaw = raw.joinToString(" | ").ifEmpty { "(sem resposta)" }
-        val msgs = if (isCan) canMessages(raw) else hexLines(raw)
-        if (msgs.any { it.startsWith("44") }) return null
-        return negative(raw, "04") ?: "a central não confirmou. Resposta: $lastRaw"
-    }
+    fun clearDtcs(): Boolean = hexLines(send("04", 10000)).any { "44" in it }
 
     companion object {
         fun decodeDtc(h: String): String {
@@ -330,8 +195,7 @@ class Elm327(private val link: Link, private val log: (String) -> Unit = { CommL
             "U0302" to "DF360 – Função câmbio automático",
         )
 
-        // no perfil OBD2 o número DF é do Clio: mostra só o significado (igual em qualquer central)
-        fun describe(code: String) = DESC[code]?.let { if (Car.obd) it.substringAfter("– ") else it }
+        fun describe(code: String) = DESC[code]
             ?: if (code.length > 1 && code[1] in "13") "Código específico da Renault" else "Descrição não cadastrada"
     }
 }
@@ -340,13 +204,9 @@ class Elm327(private val link: Link, private val log: (String) -> Unit = { CommL
 class Signal(
     val key: String, val name: String, val unit: String,
     val lid: Int, val start: Int, val len: Int, val dec: Int,
-    val provisional: Boolean,
-    /** Valor calculado a partir de vários blocos (no lugar de lid/start/len). */
-    val custom: ((Map<Int, ByteArray>) -> Double?)? = null,
-    val conv: (Int) -> Double?,
+    val provisional: Boolean, val conv: (Int) -> Double?,
 ) {
     fun read(blocks: Map<Int, ByteArray>): Double? {
-        custom?.let { return it(blocks) }
         val d = blocks[lid] ?: return null
         if (d.size < start + len) return null
         var raw = 0
@@ -355,37 +215,12 @@ class Signal(
     }
 }
 
-/**
- * Perfil do carro conectado. Clio (SIM 32): blocos Renault 21A0–21A4. OBD2 padrão (ex.: Logan 2015 1.0 16V, OBDBr-2):
- * PIDs do modo 01, guardados no mesmo mapa de "blocos" com a chave = número do PID. Cada perfil tem seus próprios
- * dados aprendidos (consumo, marchas, mapas, saúde do motor, Painel): ver MainActivity.getSharedPreferences.
- */
-object Car {
-    @Volatile var obd = false
-    /** Arquivos de preferências separados por carro. */
-    val PER_CAR = setOf("fuel", "maps", "learn", "health", "drag")
-    /** Sufixo das chaves por carro dentro de "cfg" (Painel, gráfico, fator do velocímetro). */
-    val sfx get() = if (obd) "_obd" else ""
-    val name get() = if (obd) "OBD2 padrão" else "Clio 1.0 16V"
-    /** Nome do bloco/PID para as telas de bytes. */
-    fun blockName(lid: Int) = if (obd) "PID %02X".format(lid) else "21%02X".format(lid)
-}
-
 object RenaultMap {
     val LIDS = listOf(0xA0, 0xA1, 0xA2, 0xA3, 0xA4)
 
-    /** Sinais do perfil ativo (mesmas chaves nos dois: rpm, map, agua, ar, lambda, corr...). */
-    val SIGNALS: List<Signal> get() = if (Car.obd) ObdMap.SIGNALS else SIM32
-
-    fun fuelCut(b: Map<Int, ByteArray>): Boolean = if (Car.obd) ObdMap.fuelCut(b) else sim32Cut(b)
-
-    /** Central regulando a mistura pela sonda (malha fechada). */
-    fun closedLoop(b: Map<Int, ByteArray>): Boolean = if (Car.obd) ObdMap.closedLoop(b)
-        else SIM32.firstOrNull { it.key == "st_inj" }?.read(b) == 1.0
-
     /** Corte de injeção de verdade (desaceleração): tempo de injeção ~0 com o motor girando. */
-    private fun sim32Cut(b: Map<Int, ByteArray>): Boolean {
-        fun s(k: String) = SIM32.firstOrNull { it.key == k }?.read(b)
+    fun fuelCut(b: Map<Int, ByteArray>): Boolean {
+        fun s(k: String) = SIGNALS.firstOrNull { it.key == k }?.read(b)
         val rpm = s("rpm") ?: return false
         if (rpm <= 900) return false
         val inj = s("inj")
@@ -396,7 +231,10 @@ object RenaultMap {
         return lam != null && lam < 0.15 && s("st_pe") == 1.0 && s("st_inj") == 0.0
     }
 
-    val SIM32 = listOf(
+    /** Central regulando a mistura pela sonda (malha fechada). */
+    fun closedLoop(b: Map<Int, ByteArray>) = SIGNALS.firstOrNull { it.key == "st_inj" }?.read(b) == 1.0
+
+    val SIGNALS = listOf(
         Signal("rpm", "Rotação", "rpm", 0xA2, 7, 2, 0, false) { it.toDouble() },
         Signal("map", "Pressão coletor", "mbar", 0xA0, 12, 2, 0, false) {
             val m = it * 0.0578125 + 103; if (m > 1100) null else m

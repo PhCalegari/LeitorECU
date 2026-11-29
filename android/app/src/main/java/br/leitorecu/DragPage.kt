@@ -88,8 +88,7 @@ class DragPage(
         }
         ecuTv.setTextColor(Ui.TEXT)
         fun f(k: String, d: Int) = e[k]?.let { String.format(Locale("pt", "BR"), "%.${d}f", it) } ?: "--"
-        ecuTv.text = light(Ui.GREEN, if (Car.obd) "${f("rpm", 0)} rpm   pedal ${f("pedal", 0)} %   ${f("agua", 0)} °C   carga ${f("carga", 0)} %"
-            else "${f("rpm", 0)} rpm   pedal ${f("pedal1", 0)} %   ${f("agua", 0)} °C   injeção ${f("inj", 1)} ms")
+        ecuTv.text = light(Ui.GREEN, "${f("rpm", 0)} rpm   pedal ${f("pedal1", 0)} %   ${f("agua", 0)} °C   injeção ${f("inj", 1)} ms")
     }
 
     private enum class St { OFF, WAIT_STOP, ARMED, RUNNING, DONE }
@@ -422,9 +421,7 @@ class DragPage(
 
     private fun showGearInfo(r: Double? = null) {
         val c = gears.centers
-        gearInfo.text = (if (!gears.ready) "Aprendendo a escala das marchas (${gears.progress}): rode em marchas " +
-                "diferentes, velocidade constante. Previsão" else if (Car.obd) "Câmbio (escala aprendida)"
-                else "Câmbio de fábrica (dif. 4,36)") + ", km/h a cada 1000 rpm: " +
+        gearInfo.text = "Câmbio de fábrica (dif. 4,36), km/h a cada 1000 rpm: " +
                 c.mapIndexed { i, x -> "${i + 1}ª ${String.format(br, "%.1f", x)}" }.joinToString("  ") +
                 (r?.let { String.format(br, "\nAgora: %.1f km/h /1000 rpm", it) } ?: "")
     }
@@ -591,50 +588,29 @@ class DragPage(
 }
 
 /**
- * Marchas pelas relações do câmbio. km/h a cada 1000 rpm = K ÷ relação da marcha, onde K depende do pneu e do
- * diferencial.
- * - Clio 1.0 16V Hi-Power: relações de FÁBRICA (1ª 4,09 · 2ª 2,24 · 3ª 1,39 · 4ª 1,03 · 5ª 0,79 · dif. 4,36);
- *   identifica a marcha desde o começo e só ajusta K devagar com o uso.
- * - OBD2 padrão (Logan 2015 1.0 16V, câmbio JH): relações 3,73 · 2,05 · 1,39 · 1,03 · 0,76. O diferencial e o
- *   pneu variam conforme a versão (as fichas dão 4,07 ou 4,92), então K é DESCOBERTO: junta as relações estáveis
- *   vistas na rua e procura o K que faz mais delas caírem em cima de alguma marcha.
+ * Marchas pelas relações de FÁBRICA do câmbio do Clio 1.0 16V Hi-Power (1ª 4,09 · 2ª 2,24 · 3ª 1,39 · 4ª 1,03 ·
+ * 5ª 0,79 · diferencial 4,36). km/h a cada 1000 rpm = K ÷ relação da marcha, onde K depende do pneu e do diferencial.
+ * Identifica a marcha desde o começo; só a escala K se ajusta sozinha com o uso (pneu gasto, medida diferente).
  */
 class Gears(private val prefs: android.content.SharedPreferences) {
     companion object {
         val RATIOS = doubleArrayOf(4.09, 2.24, 1.39, 1.03, 0.79)
-        val RATIOS_OBD = doubleArrayOf(3.73, 2.05, 1.39, 1.03, 0.76)
         const val DIFF = 4.36
         // pneu 185/60 R14: diâmetro 14×25,4 + 2×111 = 577,6 mm; volta rodando (pneu achatado pelo peso) ≈ 1,79 m
         // K = 60 × 1,79 ÷ 4,36 ≈ 24,6. Confere com o carro: 5ª a 3000 rpm = 93,5 km/h reais (painel do carro: 100).
         const val K_DEFAULT = 24.6
-        // Logan: pneu 185/65 R15 (~1,90 m por volta) com dif. 4,07 dá ~28; com 4,92 dá ~23 -> chute no meio
-        const val K_OBD_GUESS = 25.5
-        private const val AUTO_MIN = 60
     }
 
-    private val obd = Car.obd
-    private val ratios = if (obd) RATIOS_OBD else RATIOS
-    private val kDefault = if (obd) K_OBD_GUESS else K_DEFAULT
-
-    var k = kDefault; private set
+    var k = K_DEFAULT; private set
     private var updates = 0
-
-    /** Escala já conhecida (no Clio sempre; no OBD2 depois de descobrir). */
-    var ready = !obd || prefs.getBoolean("gear_k_auto", false); private set
-    private val seen = ArrayList<Double>()
-    val progress get() = "${minOf(seen.size, AUTO_MIN)}/$AUTO_MIN"
 
     init {
         val saved = prefs.getFloat("gear_k", 0f).toDouble()
-        if (obd) {
-            k = if (saved > 0) saved else kDefault
-        } else {
-            k = if (saved > 0) saved else fromOldLearning() ?: K_DEFAULT
-            // o K aprendido antes da correção da velocidade (× 1 → × 1,053) ficou ~5 % baixo: volta ao valor do pneu
-            if (!prefs.getBoolean("gear_k_tire_v1", false)) {
-                if (abs(k - K_DEFAULT) / K_DEFAULT > 0.03) k = K_DEFAULT
-                prefs.edit().putFloat("gear_k", k.toFloat()).putBoolean("gear_k_tire_v1", true).apply()
-            }
+        k = if (saved > 0) saved else fromOldLearning() ?: K_DEFAULT
+        // o K aprendido antes da correção da velocidade (× 1 → × 1,053) ficou ~5 % baixo: volta ao valor do pneu
+        if (!prefs.getBoolean("gear_k_tire_v1", false)) {
+            if (abs(k - K_DEFAULT) / K_DEFAULT > 0.03) k = K_DEFAULT
+            prefs.edit().putFloat("gear_k", k.toFloat()).putBoolean("gear_k_tire_v1", true).apply()
         }
     }
 
@@ -656,67 +632,25 @@ class Gears(private val prefs: android.content.SharedPreferences) {
     }
 
     /** km/h a cada 1000 rpm de cada marcha (1ª..5ª). */
-    val centers: List<Double> get() = ratios.map { k / it }
+    val centers: List<Double> get() = RATIOS.map { k / it }
 
-    /**
-     * Procura o K (18 a 34) que põe mais relações vistas a menos de 3 % de alguma marcha. Exige que pelo menos 2
-     * marchas diferentes apareçam e que ~70 % das amostras se encaixem; empate: mais perto do chute.
-     */
-    private fun searchK(): Boolean {
-        var bestK = 0.0; var bestScore = -1; var bestGears = 0
-        var kk = 18.0
-        while (kk <= 34.0) {
-            var score = 0
-            val hit = HashSet<Int>()
-            for (r in seen) {
-                val i = ratios.indices.minByOrNull { abs(kk / ratios[it] - r) / (kk / ratios[it]) } ?: continue
-                if (abs(kk / ratios[i] - r) / (kk / ratios[i]) < 0.03) { score++; hit.add(i) }
-            }
-            if (score > bestScore || (score == bestScore && abs(kk - kDefault) < abs(bestK - kDefault))) {
-                bestScore = score; bestK = kk; bestGears = hit.size
-            }
-            kk += 0.05
-        }
-        if (bestGears < 2 || bestScore < seen.size * 0.7) return false
-        // refina: média dos K de cada amostra que encaixou
-        val ks = seen.mapNotNull { r ->
-            val i = ratios.indices.minByOrNull { abs(bestK / ratios[it] - r) } ?: return@mapNotNull null
-            if (abs(bestK / ratios[i] - r) / (bestK / ratios[i]) < 0.03) r * ratios[i] else null
-        }
-        k = ks.average()
-        return true
-    }
-
-    /** Relação estável vista (marcha engatada): ajusta só a escala K, devagar (ou descobre K no OBD2). */
+    /** Relação estável vista (marcha engatada): ajusta só a escala K, devagar. */
     fun learn(r: Double) {
-        if (!ready) {
-            seen.add(r)
-            if (seen.size > 400) seen.removeAt(0)
-            if (seen.size >= AUTO_MIN && seen.size % 10 == 0 && searchK()) {
-                ready = true
-                prefs.edit().putFloat("gear_k", k.toFloat()).putBoolean("gear_k_auto", true).apply()
-            }
-            return
-        }
         val c = centers
         val i = c.indices.minByOrNull { abs(c[it] - r) / c[it] } ?: return
         if (abs(c[i] - r) / c[i] > 0.10) return            // embreagem/troca: ignora
-        k = k * 0.97 + (r * ratios[i]) * 0.03
+        k = k * 0.97 + (r * RATIOS[i]) * 0.03
         if (++updates % 20 == 0) prefs.edit().putFloat("gear_k", k.toFloat()).apply()
     }
 
     /** Número da marcha (1..5) para a relação atual, ou 0 se não bate com nenhuma (embreagem/troca). */
     fun match(r: Double): Int {
-        if (!ready) return 0
         val c = centers
         val i = c.indices.minByOrNull { abs(c[it] - r) / c[it] } ?: return 0
         return if (abs(c[i] - r) / c[i] < 0.07) i + 1 else 0
     }
 
-    fun reset() {
-        k = kDefault; updates = 0; seen.clear(); ready = !obd
-        prefs.edit().remove("gear_k").remove("gears").remove("gear_k_auto").apply()
-    }
+    fun reset() { k = K_DEFAULT; updates = 0; prefs.edit().remove("gear_k").remove("gears").apply() }
 }
 
 /** Média da aceleração por faixa de rotação (250 rpm), separada por marcha. */

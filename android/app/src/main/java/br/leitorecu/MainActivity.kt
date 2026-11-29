@@ -130,27 +130,17 @@ class MainActivity : Activity() {
         val connected = elm != null
         if (!connected && !autoActive) {
             m.add(0, 1, 0, "Conectar")
-            m.add(0, 2, 1, "Demo Clio (dados simulados)")
-            m.add(0, 9, 1, "Demo OBD2 padrão (ex.: Logan)")
+            m.add(0, 2, 1, "Demo (dados simulados)")
         } else m.add(0, 3, 0, if (connected) "Desconectar" else "Parar tentativas")
         if (connected) m.add(0, 4, 2, if (monitoring) "Pausar leitura" else "Retomar leitura")
         m.add(0, 5, 3, "Personalizar painel")
         m.add(0, 6, 4, "Consumo e calibração")
-        m.add(0, 10, 5, "Widget: escolher valores")
-        m.add(0, 7, 6, "Conectar sozinho").apply { isCheckable = true; isChecked = autoPref() }
-        m.add(0, 11, 7, "Abrir junto com a multimídia").apply { isCheckable = true; isChecked = bootPref() }
-        m.add(0, 12, 8, "Adaptador: " + if (wifiPref()) "Wi-Fi" else "Bluetooth")
-        if (!wifiPref()) m.add(0, 13, 8, "Escolher adaptador Bluetooth")
-        m.add(0, 8, 9, "Modo diurno / noturno")
+        m.add(0, 7, 5, "Conectar sozinho").apply { isCheckable = true; isChecked = autoPref() }
+        m.add(0, 8, 6, "Modo diurno / noturno")
         pm.setOnMenuItemClickListener { item ->
             when (item.itemId) {
                 1 -> askPermissionsAndConnect()
                 2 -> connect(demo = true)
-                9 -> connect(demo = true, demoObd = true)
-                10 -> chooseWidget()
-                11 -> chooseBoot()
-                12 -> chooseAdapter()
-                13 -> chooseDevice()
                 3 -> disconnect()
                 4 -> { monitoring = !monitoring; btnPause.text = if (monitoring) "Pausar" else "Retomar" }
                 5 -> { showPage(0); showCustomize() }
@@ -167,205 +157,6 @@ class MainActivity : Activity() {
             true
         }
         pm.show()
-    }
-
-    companion object {
-        /** Aberto pela multimídia ao ligar (BootReceiver). */
-        const val EXTRA_BOOT = "boot"
-    }
-
-    /**
-     * Cada carro guarda os seus dados aprendidos (consumo, marchas, mapas, saúde, Aprender): no perfil OBD2 os
-     * arquivos ganham "_obd" no nome. "cfg" é comum (tema, adaptador, conexão); o que é do carro lá dentro usa Car.sfx.
-     */
-    override fun getSharedPreferences(name: String, mode: Int): android.content.SharedPreferences =
-        super.getSharedPreferences(if (Car.obd && name in Car.PER_CAR) name + "_obd" else name, mode)
-
-    private fun bootPref() = getSharedPreferences("cfg", 0).getBoolean("boot_open", true)
-    private fun wifiPref() = getSharedPreferences("cfg", 0).getBoolean("wifi", false)
-
-    /** Abrir junto com a multimídia: liga/desliga e pede "Sobrepor a outros apps" (Android 10+ exige para abrir sozinho). */
-    private fun chooseBoot() {
-        val names = arrayOf("Não abrir sozinho", "Abrir na tela", "Abrir em segundo plano (só widget e notificação)")
-        val cfg = getSharedPreferences("cfg", 0)
-        val cur = if (!bootPref()) 0 else if (cfg.getBoolean("boot_bg", false)) 2 else 1
-        AlertDialog.Builder(this).setTitle("Ao ligar a multimídia")
-            .setSingleChoiceItems(names, cur) { d, i ->
-                cfg.edit().putBoolean("boot_open", i > 0).putBoolean("boot_bg", i == 2).apply()
-                if (i > 0) cfg.edit().putBoolean("auto", true).apply()   // abrir sozinho só serve conectando sozinho
-                d.dismiss()
-                if (i > 0 && Build.VERSION.SDK_INT >= 29 && !android.provider.Settings.canDrawOverlays(this)) {
-                    AlertDialog.Builder(this).setTitle("Permitir abrir sozinho")
-                        .setMessage("Para o Android deixar o app abrir sozinho quando a multimídia liga, ative " +
-                                "“Sobrepor a outros apps” (ou “Exibir sobre outros apps”) para o LeitorECU na próxima tela.\n\n" +
-                                "Em algumas multimídias também é preciso liberar o app em “Iniciar automaticamente” / " +
-                                "“Apps em segundo plano” nas configurações de fábrica.")
-                        .setPositiveButton("Abrir configuração") { _, _ ->
-                            try {
-                                startActivity(Intent(android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                                    android.net.Uri.parse("package:$packageName")))
-                            } catch (_: Exception) {
-                                Toast.makeText(this, "Esta multimídia não tem essa tela; o app tenta abrir mesmo assim.", Toast.LENGTH_LONG).show()
-                            }
-                        }.setNegativeButton("Agora não", null).show()
-                }
-            }.setNegativeButton("Cancelar", null).show()
-    }
-
-    /**
-     * Lista TUDO o que o Bluetooth deste aparelho enxerga (pareados, Bluetooth LE e Bluetooth comum não pareado),
-     * sem filtrar pelo nome, e salva o escolhido. Se a lista vier vazia, o Bluetooth da multimídia não está disponível
-     * para os apps (módulo só de telefone/música): use um ELM327 Wi-Fi.
-     */
-    private fun chooseDevice() {
-        val missing = neededPermissions().filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
-        if (missing.isNotEmpty()) { requestPermissions(missing.toTypedArray(), 1); return }
-        val ad = adapter()
-        if (ad == null || !ad.isEnabled) {
-            AlertDialog.Builder(this).setTitle("Bluetooth indisponível")
-                .setMessage(if (ad == null) "Este aparelho não oferece Bluetooth aos apps. Use um ELM327 Wi-Fi (menu ⋮ → Adaptador)."
-                else "Ligue o Bluetooth e tente de novo.").setPositiveButton("OK", null).show()
-            return
-        }
-        data class Item(val d: BluetoothDevice, val kind: String)
-        val items = ArrayList<Item>()
-        val labels = ArrayList<String>()
-        val aa = ArrayAdapter(this, android.R.layout.simple_list_item_1, labels)
-        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(8), dp(16), 0) }
-        val info = text("Procurando por 15 s… Ligue a ignição (o adaptador acende).", 12f, MUTED)
-        col.addView(info)
-        if (needsLocationWarning()) col.addView(text("⚠ A Localização está desligada: neste Android a busca não acha nada sem ela.", 13f, Ui.RED))
-        val lv = android.widget.ListView(this).apply { adapter = aa }
-        col.addView(lv, LinearLayout.LayoutParams(-1, dp(320)))
-        fun add(d: BluetoothDevice, name: String?, kind: String, how: String, elmService: Boolean = false) = ui.post {
-            val i = items.indexOfFirst { it.d.address == d.address && it.kind == kind }
-            val obd = elmService || OBD_NAMES.any { it in (name ?: "").uppercase() }
-            val label = (if (obd) "★ " else "") + (name ?: "(sem nome)") + "\n" + d.address + "  •  " + how +
-                    (if (elmService) " • serviço de ELM327" else "")
-            if (i >= 0) {
-                // a mesma placa pode chegar primeiro sem nome/serviço e depois completa: atualiza a linha
-                if (obd && !labels[i].startsWith("★")) { labels[i] = label; aa.notifyDataSetChanged() }
-                return@post
-            }
-            items.add(Item(d, kind))
-            labels.add(label)
-            aa.notifyDataSetChanged()
-        }
-        val bonded = try { ad.bondedDevices ?: emptySet() } catch (_: SecurityException) { emptySet() }
-        for (d in bonded) add(d, d.name, if (d.type == BluetoothDevice.DEVICE_TYPE_LE) "le" else "classic", "pareado")
-        CommLog.add("Escolher adaptador: ${bonded.size} pareado(s), BLE=${ad.bluetoothLeScanner != null}, localização=${locationOn()}")
-        val scanner = ad.bluetoothLeScanner
-        val cb = object : ScanCallback() {
-            override fun onScanResult(type: Int, r: ScanResult) {
-                add(r.device, r.scanRecord?.deviceName ?: r.device.name, "le", "Bluetooth LE", elmLike(r)) }
-            override fun onScanFailed(errorCode: Int) { CommLog.add("  busca BLE falhou: código $errorCode") }
-        }
-        val rx = object : android.content.BroadcastReceiver() {
-            override fun onReceive(c: Context, i: Intent) {
-                val d: BluetoothDevice = (if (Build.VERSION.SDK_INT >= 33)
-                    i.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE, BluetoothDevice::class.java)
-                else @Suppress("DEPRECATION") i.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE)) ?: return
-                add(d, i.getStringExtra(BluetoothDevice.EXTRA_NAME) ?: d.name, "classic", "Bluetooth comum")
-            }
-        }
-        var stopped = false
-        fun stop() {
-            if (stopped) return
-            stopped = true
-            try { scanner?.stopScan(cb) } catch (_: Exception) {}
-            try { ad.cancelDiscovery() } catch (_: Exception) {}
-            try { unregisterReceiver(rx) } catch (_: Exception) {}
-            CommLog.add("Escolher adaptador: viu " + labels.joinToString("; ") { it.replace("\n", " ") })
-        }
-        try { scanner?.startScan(null, fastScan(), cb) } catch (e: Exception) { CommLog.add("  busca BLE não iniciou: ${e.message}") }
-        try {
-            registerReceiver(rx, android.content.IntentFilter(BluetoothDevice.ACTION_FOUND))
-            if (!ad.startDiscovery()) CommLog.add("  busca de Bluetooth comum não iniciou")
-        } catch (e: Exception) { CommLog.add("  busca de Bluetooth comum falhou: ${e.message}") }
-        val dlg = AlertDialog.Builder(this).setTitle("Escolher adaptador").setView(col)
-            .setNegativeButton("Fechar", null).create()
-        dlg.setOnDismissListener { stop() }
-        ui.postDelayed({
-            stop()
-            if (dlg.isShowing) info.text = if (labels.isEmpty())
-                "Nada encontrado. Se o ELM327 também não aparece no Bluetooth da multimídia, o Bluetooth dela é só para " +
-                        "telefone/música e não aceita OBD: use um ELM327 Wi-Fi (menu ⋮ → Adaptador)."
-            else "Busca terminada. ★ = nome de adaptador OBD. Toque no seu."
-        }, 15_000)
-        lv.setOnItemClickListener { _, _, pos, _ ->
-            val it = items[pos]
-            getSharedPreferences("cfg", 0).edit().putString("addr", it.d.address).putString("addr_kind", it.kind)
-                .putBoolean("wifi", false).apply()
-            CommLog.add("Escolhido: ${it.d.name} ${it.d.address} (${it.kind})")
-            dlg.dismiss()
-            Toast.makeText(this, "Adaptador salvo. Conectando…", Toast.LENGTH_SHORT).show()
-            if (elm == null && !autoActive) askPermissionsAndConnect()
-        }
-        dlg.show()
-    }
-
-    /** Tipo de adaptador: Bluetooth (clássico pareado ou BLE, automático) ou Wi-Fi (IP e porta). */
-    private fun chooseAdapter() {
-        val cfg = getSharedPreferences("cfg", 0)
-        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(8), dp(20), 0) }
-        col.addView(text("Bluetooth: usa o adaptador PAREADO nas configurações do Android (Bluetooth comum, PIN 1234 " +
-                "ou 0000); se não houver, procura um adaptador Bluetooth LE.\n\nWi-Fi: conecte a multimídia na rede do " +
-                "adaptador (ex.: “WiFi_OBDII”) e confira o endereço:", 13f, MUTED))
-        val host = android.widget.EditText(this).apply { setText(cfg.getString("wifi_host", "192.168.0.10")); hint = "IP" }
-        val port = android.widget.EditText(this).apply {
-            setText(cfg.getInt("wifi_port", 35000).toString()); inputType = android.text.InputType.TYPE_CLASS_NUMBER; hint = "porta"
-        }
-        col.addView(host); col.addView(port)
-        AlertDialog.Builder(this).setTitle("Adaptador OBD").setView(col)
-            .setPositiveButton("Bluetooth") { _, _ -> cfg.edit().putBoolean("wifi", false).apply() }
-            .setNeutralButton("Wi-Fi") { _, _ ->
-                cfg.edit().putBoolean("wifi", true).putString("wifi_host", host.text.toString().trim().ifEmpty { "192.168.0.10" })
-                    .putInt("wifi_port", port.text.toString().toIntOrNull() ?: 35000).apply()
-            }
-            .setNegativeButton("Cancelar", null).show()
-    }
-
-    /** Escolhe os 4 valores do widget (o 1º fica grande). */
-    private fun chooseWidget() {
-        val mods = Modules.known.filter { !it.key.startsWith("st_") }
-        val names = mods.map { it.name + if (it.unit.length < 14) " (${it.unit})" else "" }.toTypedArray()
-        val chosen = CarWidget.keys(this).toMutableList()
-        fun pick(slot: Int) {
-            val cur = mods.indexOfFirst { it.key == chosen[slot] }
-            AlertDialog.Builder(this).setTitle(if (slot == 0) "Valor grande do widget" else "Valor pequeno ${slot}")
-                .setSingleChoiceItems(names, cur) { d, i ->
-                    chosen[slot] = mods[i].key; d.dismiss()
-                    if (slot < 3) pick(slot + 1) else {
-                        CarWidget.saveKeys(this, chosen); lastWidget = 0
-                        Toast.makeText(this, "Widget atualizado. Para colocar na tela inicial: segure num espaço vazio → Widgets → LeitorECU.",
-                            Toast.LENGTH_LONG).show()
-                    }
-                }.setNegativeButton("Cancelar", null).show()
-        }
-        pick(0)
-    }
-
-    /** Última atualização do widget (a cada ~2 s, para não pesar). */
-    private var lastWidget = 0L
-
-    private fun pushWidget(b: Map<Int, ByteArray>, now: Long) {
-        if (now - lastWidget < 2000) return
-        lastWidget = now
-        val cells = CarWidget.keys(this).map { k ->
-            val m = Modules.byKey(k) ?: return@map Triple(k, "--", "")
-            val v = m.read(b)
-            val s = when {
-                v == null -> "--"
-                v == LambdaWatch.MIX_COLD -> "frio"
-                else -> m.text?.invoke(v) ?: fmt(v, m.dec)
-            }
-            Triple(m.name, s, m.unit.takeIf { it.length < 14 } ?: "")
-        }
-        val st = "${Car.name} • " + (if (link is DemoLink) "Demo" else "conectado") + " • " +
-                SimpleDateFormat("HH:mm:ss", br).format(Date(now))
-        CarWidget.push(this, st, cells)
-        val c0 = cells[0]
-        CarService.update(this, "${c0.first}: ${c0.second} ${c0.third}  •  ${cells[3].first}: ${cells[3].second} ${cells[3].third}")
     }
 
     private val ui = Handler(Looper.getMainLooper())
@@ -493,9 +284,12 @@ class MainActivity : Activity() {
         applyThemeEarly()
         super.onCreate(savedInstanceState)
         applyTheme()
-        // último carro conectado (Clio ou OBD2 padrão): cada um com seus dados
-        Car.obd = getSharedPreferences("car", 0).getBoolean("obd", false)
-        loadCarData()
+        Fuel.init(this)
+        Maps.init(this)
+        Learner.init(this)
+        Health.init(this)
+        SpeedMap.load(getSharedPreferences("cfg", 0))
+        dash = DashConfig.load(this)
         val cfgP = getSharedPreferences("cfg", 0)
         // velocidade da central logo abaixo da rotação (uma vez; depois vale a ordem que o usuário escolher)
         if (!cfgP.getBoolean("vel_moved", false)) {
@@ -508,63 +302,14 @@ class MainActivity : Activity() {
             if (dash.removeAll { it.key == "mix_now" }) DashConfig.save(this, dash)
             cfgP.edit().putBoolean("mix_now_removed", true).putBoolean("mix_now_added", true).apply()
         }
+        val gp = getSharedPreferences("cfg", 0)
+        graphKeys = arrayOf(gp.getString("g1", "rpm"), gp.getString("g2", "lambda"))
         buildUi()
         worker.isDaemon = true
         worker.start()
-        // serviço em primeiro plano: a multimídia não fecha o app quando outro vai para a frente (GPS, música)
-        if (autoPref() || bootPref()) CarService.start(this)
-        CarWidget.status(this, "${Car.name} • desconectado")
         // conecta sozinho ao abrir (se já tem permissão de Bluetooth; senão espera o toque em Conectar)
         if (autoPref() && neededPermissions().all { checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED })
             ui.postDelayed({ if (elm == null && btnConnect.isEnabled) connect(demo = false, auto = true) }, 600)
-        handleBoot(intent)
-    }
-
-    override fun onNewIntent(intent: Intent) {
-        super.onNewIntent(intent)
-        setIntent(intent)
-        handleBoot(intent)
-    }
-
-    /** Aberto pela multimídia ao ligar: se escolheu "segundo plano", volta para a tela inicial (widget) e segue lendo. */
-    private fun handleBoot(i: Intent?) {
-        if (i?.getBooleanExtra(EXTRA_BOOT, false) != true) return
-        i.removeExtra(EXTRA_BOOT)
-        if (getSharedPreferences("cfg", 0).getBoolean("boot_bg", false)) ui.postDelayed({ moveTaskToBack(true) }, 1500)
-    }
-
-    /** (Re)carrega tudo o que é guardado por carro. */
-    private fun loadCarData() {
-        Fuel.init(this)
-        Maps.init(this)
-        Learner.init(this)
-        Health.init(this)
-        SpeedMap.load(getSharedPreferences("cfg", 0))
-        dash = DashConfig.load(this)
-        val gp = getSharedPreferences("cfg", 0)
-        graphKeys = arrayOf(gp.getString("g1" + Car.sfx, "rpm"), gp.getString("g2" + Car.sfx, "lambda"))
-        LambdaWatch.reset()
-        synchronized(blocks) { blocks.clear() }
-        synchronized(stats) { stats.clear() }
-        history.clear()
-    }
-
-    /**
-     * Conectou num carro de outro tipo (ex.: estava no Clio e agora é o Logan): troca o perfil, recarrega os dados
-     * desse carro e refaz as telas. Roda na thread de trabalho e espera a tela terminar.
-     */
-    private fun switchCar(obd: Boolean) {
-        if (Car.obd == obd) return
-        val latch = java.util.concurrent.CountDownLatch(1)
-        ui.post {
-            try {
-                Car.obd = obd
-                getSharedPreferences("car", 0).edit().putBoolean("obd", obd).apply()
-                loadCarData()
-                rebuildUi()
-            } finally { latch.countDown() }
-        }
-        latch.await(10, TimeUnit.SECONDS)
     }
 
     override fun onDestroy() {
@@ -572,8 +317,6 @@ class MainActivity : Activity() {
         monitoring = false
         try { link?.close() } catch (_: Exception) {}
         try { drag.stopGps() } catch (_: Exception) {}
-        CarService.stop(this)   // a leitura mora nesta tela: sem ela o serviço não tem o que mostrar
-        CarWidget.status(this, "${Car.name} • app fechado – toque para abrir")
         super.onDestroy()
     }
 
@@ -634,11 +377,7 @@ class MainActivity : Activity() {
         return sp
     }
 
-    private fun setStatus(s: String) {
-        if (s != lastLogged) { CommLog.add("• $s"); lastLogged = s }
-        ui.post { lastStatus = s; status.text = statusText(s) }
-    }
-    @Volatile private var lastLogged = ""
+    private fun setStatus(s: String) = ui.post { lastStatus = s; status.text = statusText(s) }
 
     private fun fmt(v: Double, dec: Int) = String.format(br, "%.${dec}f", v)
 
@@ -656,7 +395,7 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER; setBackgroundColor(Ui.NEEDLE); Ui.num(this)
         }, LinearLayout.LayoutParams(dp(34), dp(34)))
         val titles = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(10), 0, 0, 0) }
-        titles.addView(text("LeitorECU  ${Car.name}", 16f, Ui.TEXT, true).apply {
+        titles.addView(text("LeitorECU  Clio 1.0 16V", 16f, Ui.TEXT, true).apply {
             maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END
         })
         status = text("", 12f, Ui.TEXT).apply {
@@ -785,15 +524,10 @@ class MainActivity : Activity() {
             GridLayout.spec(GridLayout.UNDEFINED, GridLayout.FILL, 1f),
             GridLayout.spec(GridLayout.UNDEFINED, span, GridLayout.FILL, 1f)
         ).apply { width = 0; setMargins(hair, hair, hair, hair) }
-        // tela larga (multimídia deitada, ~1024 dp): mais colunas; celular em pé: 2
-        val w = resources.configuration.screenWidthDp
-        val cols = when { w >= 960 -> 4; w >= 640 -> 3; else -> 2 }
-        grid.columnCount = cols
-        // o último bloco da linha estica até o fim (senão sobra um buraco na placa)
+        // medidor pequeno sozinho na linha ocupa a linha toda (senão sobra um buraco na placa)
         var colPos = 0
         var lastSmall: View? = null
-        var lastSpan = 1
-        fun closeRow() { if (colPos != 0) lastSmall?.layoutParams = cellLp(lastSpan + cols - colPos); colPos = 0 }
+        fun closeRow() { if (colPos == 1) lastSmall?.layoutParams = cellLp(2); colPos = 0 }
         for (cfg in dash) {
             val m = Modules.byKey(cfg.key) ?: continue
             val card = LinearLayout(this).apply {
@@ -833,11 +567,14 @@ class MainActivity : Activity() {
             unitTv?.let { card.addView(it) }
             valueViews[cfg.key] = v
             tiles[cfg.key] = Tile(card, label, v, unitTv)
-            val span = if (cfg.big) 2 else 1
-            if (colPos + span > cols) closeRow()
-            grid.addView(card, cellLp(span))
-            lastSmall = card; lastSpan = span
-            colPos = (colPos + span) % cols
+            if (cfg.big) {
+                closeRow()
+                grid.addView(card, cellLp(2))
+            } else {
+                grid.addView(card, cellLp(1))
+                lastSmall = card
+                colPos = (colPos + 1) % 2
+            }
         }
         closeRow()
         if (dash.isEmpty()) grid.addView(text("O Painel está vazio. Abra o menu ⋮ e toque em Personalizar painel.", 14f, MUTED)
@@ -951,23 +688,6 @@ class MainActivity : Activity() {
             addView(button("Ligar GPS") { drag.startGps(); refresh() }, LinearLayout.LayoutParams(0, -2, 1f))
             addView(button("Zerar calibração") { Fuel.resetFactor(); refresh() }, LinearLayout.LayoutParams(0, -2, 1f))
         })
-        if (Car.obd) {
-            // Hi-Flex: o consumo pelo ar depende de quanto etanol tem no tanque
-            val names = arrayOf("Gasolina (E30)", "Meio a meio", "Etanol")
-            val pcts = intArrayOf(30, 65, 100)
-            fun label() = "Combustível: " + names[pcts.indexOfFirst { it == Fuel.ethanolPct }.coerceAtLeast(0)]
-            val fb = button(label()) {}
-            fb.setOnClickListener {
-                AlertDialog.Builder(this).setTitle("O que tem no tanque?")
-                    .setSingleChoiceItems(names, pcts.indexOfFirst { it == Fuel.ethanolPct }) { d, i ->
-                        Fuel.setEthanol(pcts[i]); fb.text = label(); d.dismiss()
-                    }.show()
-            }
-            col.addView(fb, LinearLayout.LayoutParams(-1, -2))
-            col.addView(text("Neste carro o consumo é calculado pelo ar que entra no motor (pressão do coletor, " +
-                    "temperatura e rotação) e pela correção da sonda. Fica certo depois de 1 calibração no abastecimento.",
-                12f, MUTED))
-        }
         AlertDialog.Builder(this).setTitle("Consumo").setView(ScrollView(this).apply { addView(col) })
             .setPositiveButton("Fechar", null).show()
     }
@@ -983,7 +703,7 @@ class MainActivity : Activity() {
     private fun buildGraph(): View {
         val outer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         // seletor: linhas no tempo ou mapas observados (tabela rotação × pressão, como nos programas de injeção)
-        val modes = listOf("Linhas", "Ponto", if (Car.obd) "Carga" else "Injeção")   // curtos: em maiúsculas os nomes longos cortavam
+        val modes = listOf("Linhas", "Ponto", "Injeção")   // curtos: em maiúsculas os nomes longos cortavam
         lateinit var modeBtns: List<Button>
         val lines = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         val mapBox = ScrollView(this)
@@ -1062,7 +782,7 @@ class MainActivity : Activity() {
             sp.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
                 override fun onItemSelected(p: AdapterView<*>?, v: View?, pos: Int, id: Long) {
                     graphKeys[idx] = ks[pos]
-                    getSharedPreferences("cfg", 0).edit().putString("g${idx + 1}" + Car.sfx, ks[pos]).apply()
+                    getSharedPreferences("cfg", 0).edit().putString("g${idx + 1}", ks[pos]).apply()
                     drawGraph()
                 }
                 override fun onNothingSelected(p: AdapterView<*>?) {}
@@ -1094,11 +814,8 @@ class MainActivity : Activity() {
                 intArrayOf(Color.parseColor("#A3ACB5"), Ui.RED)))
         }
         col.addView(buttonRow(button("Ler códigos") { readDtcs("03") }, button("Pendentes") { readDtcs("07") }, clear))
-        // OBDBr-2: falhas permanentes (o "apagar" não tira; somem sozinhas quando a central confere que o defeito acabou)
-        col.addView(buttonRow(button("Permanentes") { readDtcs("0A") }, button("Log da comunicação") { showLog() }),
-            LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
         diagOut = text("Toque em “Ler códigos” para ver as falhas guardadas na central.", 15f).apply {
-            background = rounded(CARD); setPadding(dp(12), dp(12), dp(12), dp(12)); setTextIsSelectable(true)
+            background = rounded(CARD); setPadding(dp(12), dp(12), dp(12), dp(12))
         }
         col.addView(diagOut, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
         col.addView(text("Central", 13f, MUTED).apply { setPadding(dp(4), dp(14), 0, dp(4)) })
@@ -1117,16 +834,11 @@ class MainActivity : Activity() {
         monitoring = false
         jobs.put {
             val sb = StringBuilder()
-            if (Car.obd) {
-                for ((k, v) in e.obdIdent()) sb.append("$k:\n  $v\n")
-                sb.append("\nAdaptador: ${e.version}\nProtocolo: ${e.protocolName}\n")
-            } else {
-                for ((k, v) in e.identDetails()) sb.append("$k:\n  $v\n")
-                sb.append("\nAdaptador: ${e.version}\nProtocolo: ${e.protocolName}\n")
-                val extras = listOf(0x81 to "VIN (2181)", 0x82 to "Rede / MUX (2182)", 0x84 to "Rastreabilidade (2184)")
-                for ((lid, name) in extras) {
-                    sb.append("\n$name:\n  ").append(e.readInfo(lid) ?: "não suportado por esta central").append("\n")
-                }
+            for ((k, v) in e.identDetails()) sb.append("$k:\n  $v\n")
+            sb.append("\nAdaptador: ${e.version}\nProtocolo: ${e.protocolName}\n")
+            val extras = listOf(0x81 to "VIN (2181)", 0x82 to "Rede / MUX (2182)", 0x84 to "Rastreabilidade (2184)")
+            for ((lid, name) in extras) {
+                sb.append("\n$name:\n  ").append(e.readInfo(lid) ?: "não suportado por esta central").append("\n")
             }
             monitoring = wasOn
             ui.post { identView.text = sb.toString() }
@@ -1138,14 +850,10 @@ class MainActivity : Activity() {
         diagOut.text = "Lendo..."
         jobs.put {
             val codes = e.readDtcs(mode)
-            val raw = e.lastRaw
-            val tipo = when (mode) { "03" -> "armazenado(s)"; "07" -> "pendente(s)"; else -> "permanente(s)" }
+            val tipo = if (mode == "03") "armazenado(s)" else "pendente(s)"
             ui.post {
-                diagOut.text = (if (codes.isEmpty()) "Nenhum código $tipo." else
-                    "${codes.size} código(s) $tipo:\n\n" + codes.joinToString("\n") { "$it – ${Elm327.describe(it)}" }) +
-                        (if (mode == "0A" && codes.isNotEmpty()) "\n\nPermanentes não saem com “Apagar”: somem sozinhos " +
-                                "depois que a central confere, rodando, que o defeito acabou." else "") +
-                        "\n\nResposta da central: $raw"
+                diagOut.text = if (codes.isEmpty()) "Nenhum código $tipo." else
+                    "${codes.size} código(s) $tipo:\n\n" + codes.joinToString("\n") { "$it – ${Elm327.describe(it)}" }
             }
         }
     }
@@ -1156,39 +864,12 @@ class MainActivity : Activity() {
             .setTitle("Apagar códigos de falha?")
             .setMessage("Faça com a ignição LIGADA e o motor DESLIGADO. Se o defeito continuar, o código volta.")
             .setPositiveButton("Apagar") { _, _ ->
-                diagOut.text = "Apagando..."
                 jobs.put {
-                    val err = e.clearDtcs()
-                    // confere lendo de novo
-                    val left = if (err == null) { Thread.sleep(500); e.readDtcs("03") } else emptyList()
-                    ui.post {
-                        diagOut.text = when {
-                            err != null -> "Não apagou: $err"
-                            left.isEmpty() -> "Códigos apagados (conferido: nenhum código armazenado)."
-                            else -> "A central aceitou o apagar, mas ${left.size} código(s) voltaram na hora " +
-                                    "(defeito ainda presente): " + left.joinToString(", ")
-                        }
-                    }
+                    val ok = e.clearDtcs()
+                    ui.post { diagOut.text = if (ok) "Códigos apagados." else "A central não confirmou o apagamento." }
                 }
             }
             .setNegativeButton("Cancelar", null).show()
-    }
-
-    /** Log da comunicação: dá para copiar ou compartilhar (WhatsApp, e-mail...) para conferir o que aconteceu. */
-    private fun showLog() {
-        val txt = CommLog.text().ifEmpty { "(vazio: toque em Conectar e volte aqui)" }
-        val tv = text(txt, 11f).apply { typeface = Typeface.MONOSPACE; setTextIsSelectable(true); setPadding(dp(12), dp(8), dp(12), dp(8)) }
-        val sv = ScrollView(this).apply { addView(tv) }
-        sv.post { sv.fullScroll(View.FOCUS_DOWN) }
-        AlertDialog.Builder(this).setTitle("Log da comunicação").setView(sv)
-            .setPositiveButton("Compartilhar") { _, _ ->
-                val info = "LeitorECU ${packageManager.getPackageInfo(packageName, 0).versionName} • Android ${Build.VERSION.RELEASE} • " +
-                        "${Build.MANUFACTURER} ${Build.MODEL}\n\n"
-                startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain")
-                    .putExtra(Intent.EXTRA_SUBJECT, "Log LeitorECU").putExtra(Intent.EXTRA_TEXT, info + txt), "Enviar log"))
-            }
-            .setNeutralButton("Limpar") { _, _ -> CommLog.clear() }
-            .setNegativeButton("Fechar", null).show()
     }
 
     // ---------- Bytes ----------
@@ -1211,10 +892,8 @@ class MainActivity : Activity() {
         else arrayOf(Manifest.permission.ACCESS_FINE_LOCATION)
 
     private fun askPermissionsAndConnect() {
-        // notificação (Android 13+) é opcional: só para mostrar os valores com o app em segundo plano
-        val extra = if (Build.VERSION.SDK_INT >= 33) arrayOf(Manifest.permission.POST_NOTIFICATIONS) else emptyArray()
-        val missing = (neededPermissions() + extra).filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
-        if (missing.isNotEmpty() && !(wifiPref() && missing.all { it in extra })) requestPermissions(missing.toTypedArray(), 1)
+        val missing = neededPermissions().filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
+        if (missing.isNotEmpty()) requestPermissions(missing.toTypedArray(), 1)
         else connect(demo = false)
     }
 
@@ -1224,18 +903,16 @@ class MainActivity : Activity() {
             drag.onPermission(results.isNotEmpty() && results.any { it == PackageManager.PERMISSION_GRANTED })
             return
         }
-        if (wifiPref() || neededPermissions().all { checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED }) {
-            if (autoPref() || bootPref()) CarService.start(this)
-            connect(demo = false)
-        } else setStatus("Permissão de Bluetooth negada. Libere nas configurações do Android.")
+        if (results.isNotEmpty() && results.all { it == PackageManager.PERMISSION_GRANTED }) connect(demo = false)
+        else setStatus("Permissão de Bluetooth negada. Libere nas configurações do Android.")
     }
 
     private fun adapter(): BluetoothAdapter? = (getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager).adapter
 
-    private fun connect(demo: Boolean, auto: Boolean = false, demoObd: Boolean = false) {
-        if (!demo && !wifiPref()) {
+    private fun connect(demo: Boolean, auto: Boolean = false) {
+        if (!demo) {
             val ad = adapter()
-            if (ad == null) { setStatus("Este aparelho não tem Bluetooth. Use um adaptador Wi-Fi (menu ⋮ → Adaptador)."); return }
+            if (ad == null) { setStatus("Este celular não tem Bluetooth."); return }
             if (!ad.isEnabled) {
                 if (auto) { setStatus("Bluetooth desligado – ligue o Bluetooth e toque em Conectar."); return }
                 startActivity(Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE)); return
@@ -1244,31 +921,23 @@ class MainActivity : Activity() {
         btnConnect.isEnabled = false; btnDemo.isEnabled = false
         autoActive = !demo && autoPref()
         if (autoActive) btnDisc.isEnabled = true          // permite parar as tentativas
-        jobs.put { connectLoop(demo, demoObd) }
+        jobs.put { connectLoop(demo) }
     }
 
     /** Tenta conectar; com a conexão automática, repete a cada ~10 s até conseguir (roda na thread de trabalho). */
-    private fun connectLoop(demo: Boolean, demoObd: Boolean = false) {
+    private fun connectLoop(demo: Boolean) {
         var n = 0
         while (running) {
             n++
             try {
-                val cfg = getSharedPreferences("cfg", 0)
                 if (demo) {
-                    opener = { DemoLink(demoObd) }
-                } else if (wifiPref()) {
-                    val host = cfg.getString("wifi_host", "192.168.0.10") ?: "192.168.0.10"
-                    val port = cfg.getInt("wifi_port", 35000)
-                    setStatus("Conectando no adaptador Wi-Fi $host:$port...")
-                    opener = { WifiLink(host, port).connect() }
+                    opener = { DemoLink() }
                 } else {
-                    val (dev, ble) = findDevice() ?: throw Exception(
-                        "Adaptador OBD não encontrado. Ligue a ignição e feche outro app OBD. Para ver tudo o que este " +
-                                "aparelho enxerga: menu ⋮ → Escolher adaptador Bluetooth.")
-                    cfg.edit().putString("addr", dev.address).apply()
-                    CommLog.add("Adaptador: ${dev.name ?: "(sem nome)"} ${dev.address}, tipo Android ${dev.type}, conectar por ${if (ble) "BLE" else "Bluetooth comum"}")
-                    setStatus("Abrindo ${dev.name ?: dev.address} (${if (ble) "Bluetooth LE" else "Bluetooth"})...")
-                    opener = if (ble) ({ BleLink(this, dev).connect() }) else ({ SppLink(dev).connect(adapter()) })
+                    val dev = findDevice() ?: throw Exception(
+                        "Adaptador OBD não encontrado. Ligue a ignição, feche outro app OBD " +
+                                "e, em Android antigo, ative a Localização.")
+                    getSharedPreferences("cfg", 0).edit().putString("addr", dev.address).apply()
+                    opener = { BleLink(this, dev).connect() }
                 }
                 openAndInit()
                 ui.post { onConnected() }
@@ -1282,7 +951,6 @@ class MainActivity : Activity() {
                     return
                 }
                 setStatus("Aguardando o carro (tentativa $n)… ${e.message}\nTentando de novo em 10 s – ou toque em Desconectar.")
-                ui.post { CarWidget.status(this, "${Car.name} • aguardando o carro…"); CarService.update(this, "Aguardando o carro…") }
                 if (!waitAuto(10_000)) {
                     ui.post { btnConnect.isEnabled = true; btnDemo.isEnabled = true; setConnectedUi(false); btnDisc.isEnabled = false }
                     setStatus("Conexão automática parada.")
@@ -1302,158 +970,38 @@ class MainActivity : Activity() {
         return autoActive && running
     }
 
-    private val OBD_NAMES = listOf("OBD", "ELM", "VLINK", "V-LINK", "VGATE", "ICAR", "VEEPEAK", "KONNWEI", "CARISTA", "SCAN TOOL")
-
-    /**
-     * Procura o adaptador: primeiro os PAREADOS (Bluetooth clássico, o comum nas multimídias: o último usado ou
-     * um com nome de OBD/ELM...), depois faz um scan Bluetooth LE por ~8 s.
-     */
-    /**
-     * Devolve o adaptador e COMO conectar (true = BLE), pelo jeito que ele foi achado. Não dá para confiar no "tipo"
-     * do Android: ELM327 de modo duplo (OBDII + OBDBLE) aparece como DUAL e ia para o Bluetooth comum, que a
-     * multimídia nem enxerga.
-     */
-    private fun findDevice(): Pair<BluetoothDevice, Boolean>? {
-        val ad = adapter() ?: run {
-            CommLog.add("Bluetooth: este aparelho não oferece Bluetooth aos apps (BluetoothAdapter = null)")
-            return null
-        }
-        val cfg = getSharedPreferences("cfg", 0)
-        val saved = cfg.getString("addr", null)
-        val kind = cfg.getString("addr_kind", null)      // escolhido à mão: "classic" ou "le"
-        val bonded = try { ad.bondedDevices ?: emptySet() } catch (_: SecurityException) { emptySet() }
-        if (!bluetoothLogged) {
-            bluetoothLogged = true
-            CommLog.add("Bluetooth: ligado=${ad.isEnabled}, BLE=${ad.bluetoothLeScanner != null}, Android ${Build.VERSION.RELEASE}, " +
-                    "localização=${locationOn()}")
-            CommLog.add("Pareados (${bonded.size}): " + bonded.joinToString("; ") { "${it.name} ${it.address} tipo ${it.type}" })
-        }
-        fun le(d: BluetoothDevice?) = d?.let { it to true }
-        fun classic(d: BluetoothDevice?) = d?.let { it to false }
-        fun byType(d: BluetoothDevice?) = d?.let { it to (it.type == BluetoothDevice.DEVICE_TYPE_LE) }
-        if (saved != null && kind == "classic")
-            return classic(bonded.firstOrNull { it.address == saved } ?: ad.getRemoteDevice(saved))   // pede o PIN se não pareado
-        // escolhido como BLE: procura por 8 s; se a busca não trouxer, conecta direto pelo endereço (funciona sem nome)
-        // se o escolhido não aparecer, mas aparecer outro ELM327 (serviço FFF0/FFE0), usa o outro: escolher errado na
-        // lista (ex.: um "sem nome" que não era o ELM) não pode deixar o app preso
-        if (saved != null && kind == "le") return le(scanBle(ad, saved) ?: ad.getRemoteDevice(saved))
-        byType(bonded.firstOrNull { it.address == saved })?.let { return it }
-        val pairedObd = bonded.firstOrNull { d -> val n = (d.name ?: "").uppercase(); OBD_NAMES.any { it in n } }
-        // o último adaptador que funcionou era BLE (não pareado): procura ele primeiro; o pareado fica de reserva
-        if (saved == null && pairedObd != null) return byType(pairedObd)
-        return le(scanBle(ad, saved)) ?: byType(pairedObd) ?: classic(discoverClassic(ad))
-    }
-
-    @Volatile private var bluetoothLogged = false
-
-    /** Android 6–11: sem a Localização LIGADA a busca Bluetooth não acha nada (e não avisa). */
-    private fun locationOn(): Boolean = try {
-        if (Build.VERSION.SDK_INT >= 28) (getSystemService(Context.LOCATION_SERVICE) as android.location.LocationManager).isLocationEnabled
-        else android.provider.Settings.Secure.getInt(contentResolver, android.provider.Settings.Secure.LOCATION_MODE, 0) != 0
-    } catch (_: Exception) { true }
-
-    private fun needsLocationWarning() = Build.VERSION.SDK_INT < 31 && !locationOn()
-
-    /** Busca Bluetooth comum (ELM327 clássico NÃO pareado) por até 12 s; devolve o primeiro com nome de OBD. */
-    private fun discoverClassic(ad: BluetoothAdapter, ms: Long = 12_000, all: ((BluetoothDevice, String?) -> Unit)? = null): BluetoothDevice? {
-        setStatus("Procurando adaptador Bluetooth comum (não pareado)...")
-        var found: BluetoothDevice? = null
-        val lock = Object()
-        val rx = object : android.content.BroadcastReceiver() {
-            override fun onReceive(c: Context, i: Intent) {
-                if (i.action != BluetoothDevice.ACTION_FOUND) return
-                val d: BluetoothDevice = (if (Build.VERSION.SDK_INT >= 33)
-                    i.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE, BluetoothDevice::class.java)
-                else @Suppress("DEPRECATION") i.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE)) ?: return
-                val name = i.getStringExtra(BluetoothDevice.EXTRA_NAME) ?: d.name
-                CommLog.add("  achou (comum): ${name ?: "?"} ${d.address}")
-                all?.invoke(d, name)
-                if (all == null && OBD_NAMES.any { it in (name ?: "").uppercase() }) synchronized(lock) {
-                    if (found == null) { found = d; lock.notifyAll() }
-                }
-            }
-        }
-        try {
-            registerReceiver(rx, android.content.IntentFilter(BluetoothDevice.ACTION_FOUND))
-            if (!ad.startDiscovery()) CommLog.add("  a busca de Bluetooth comum não iniciou")
-            synchronized(lock) { if (found == null) lock.wait(ms) }
-        } catch (e: Exception) {
-            CommLog.add("  busca comum falhou: ${e.message}")
-        } finally {
-            try { ad.cancelDiscovery() } catch (_: Exception) {}
-            try { unregisterReceiver(rx) } catch (_: Exception) {}
-        }
-        return found
-    }
-
-    private fun scanBle(ad: BluetoothAdapter, saved: String?, onlySaved: Boolean = false): BluetoothDevice? {
+    /** Procura o adaptador BLE por ~8 s (nome com OBD/ELM/VLINK/…). */
+    private fun findDevice(): BluetoothDevice? {
+        val ad = adapter() ?: return null
         val scanner = ad.bluetoothLeScanner ?: return null
-        if (needsLocationWarning()) {
-            setStatus("A Localização está DESLIGADA: neste Android a busca Bluetooth não acha nada sem ela. Ligue a Localização.")
-            Thread.sleep(2500)
-        }
-        setStatus("Procurando adaptador Bluetooth LE...")
-        var found: BluetoothDevice? = null       // o salvo
-        var other: BluetoothDevice? = null       // outro que parece ELM327 (nome ou serviço)
+        setStatus("Procurando adaptador Bluetooth...")
+        var found: BluetoothDevice? = null
+        val saved = getSharedPreferences("cfg", 0).getString("addr", null)
+        val keys = listOf("OBD", "ELM", "VLINK", "V-LINK", "VGATE", "ICAR", "VEEPEAK", "KONNWEI")
         val lock = Object()
         val cb = object : ScanCallback() {
             override fun onScanResult(type: Int, r: ScanResult) {
                 val name = (r.scanRecord?.deviceName ?: r.device.name ?: "").uppercase()
-                synchronized(lock) {
-                    if (r.device.address == saved) {
-                        if (found == null) { found = r.device; lock.notifyAll() }
-                    } else if (!onlySaved && other == null && (OBD_NAMES.any { it in name } || elmLike(r))) {
-                        other = r.device
-                        CommLog.add("  BLE: parece ELM327: ${name.ifEmpty { "(sem nome)" }} ${r.device.address}")
-                        if (saved == null) lock.notifyAll()
-                    }
+                if (r.device.address == saved || keys.any { it in name }) synchronized(lock) {
+                    if (found == null) { found = r.device; lock.notifyAll() }
                 }
             }
-            override fun onScanFailed(errorCode: Int) { CommLog.add("  busca BLE falhou: código $errorCode") }
         }
-        try { scanner.startScan(null, fastScan(), cb) } catch (e: Exception) { CommLog.add("  busca BLE não iniciou: ${e.message}"); return null }
-        // espera o salvo por até 8 s; sem salvo, para no primeiro ELM327
-        synchronized(lock) { if (found == null && !(saved == null && other != null)) lock.wait(8000) }
+        scanner.startScan(cb)
+        synchronized(lock) { if (found == null) lock.wait(8000) }
         try { scanner.stopScan(cb) } catch (_: Exception) {}
-        return found ?: other
-    }
-
-    /** Busca BLE rápida (o modo padrão, econômico, demora a mostrar os aparelhos em algumas multimídias). */
-    private fun fastScan(): android.bluetooth.le.ScanSettings =
-        android.bluetooth.le.ScanSettings.Builder().setScanMode(android.bluetooth.le.ScanSettings.SCAN_MODE_LOW_LATENCY).build()
-
-    /**
-     * O ELM327 BLE anuncia o serviço FFF0 (ou FFE0 / 18F0 em outros clones). Na multimídia o NOME muitas vezes não
-     * chega (busca sem "resposta de varredura"), então é pelo serviço que dá para reconhecer.
-     */
-    private fun elmLike(r: ScanResult): Boolean {
-        val uu = r.scanRecord?.serviceUuids?.map { it.uuid.toString().substring(4, 8).lowercase() } ?: return false
-        return uu.any { it == "fff0" || it == "ffe0" || it == "18f0" }
+        return found
     }
 
     private fun openAndInit() {
         val l = opener!!.invoke()
         link = l
-        val e = Elm327(l)
+        val e = Elm327(l) { }
         if (!e.initialize { setStatus(it) }) {
             l.close()
             throw Exception("O adaptador respondeu, mas a central não. A ignição está ligada?")
         }
         elm = e
-        // OBD2 padrão de verdade (Logan 2015 e outros OBDBr-2): a central diz que tem a rotação no modo 01 E responde.
-        // O Clio responde ao 0100 sem PIDs e recusa o modo 01 (7F 01 12): segue no modo Renault.
-        if (e.hasStandardObd && e.obdRead(0x0C) != null) {
-            switchCar(true)
-            lids = ObdMap.WANT.filter { it in e.supported }
-            extraLids = emptyList()
-            setStatus("OBD2 padrão: lendo identificação...")
-            val vin = e.mode09(0x02)
-            extraInfo = "OBD2 padrão: ${lids.size} valores (PIDs " + lids.joinToString(" ") { "%02X".format(it) } + ")"
-            ui.post { identView.text = "Chassi (VIN): ${vin ?: "--"}\n\n${e.version}\n${e.protocolName}\n\n$extraInfo" }
-            misses = 0
-            return
-        }
-        switchCar(false)
         setStatus("Lendo identificação e blocos Renault...")
         val id = e.ident()
         lids = RenaultMap.LIDS.filter { e.renaultRead(it) != null }
@@ -1481,10 +1029,8 @@ class MainActivity : Activity() {
         monitoring = true
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         setConnectedUi(true)
-        val extra = if (Car.obd) " – ${lids.size} valores" else if (extraLids.isEmpty()) "" else " + ${extraLids.size} bloco(s) extra(s)"
-        setStatus(if (link is DemoLink) "Conectado: Demo ${Car.name}, dados simulados"
-            else "Conectado – ${Car.name} – ${elm?.protocolName ?: ""}$extra")
-        if (link !is DemoLink) CarService.start(this, "Conectado – ${Car.name}")
+        val extra = if (extraLids.isEmpty()) "" else " + ${extraLids.size} bloco(s) extra(s)"
+        setStatus(if (link is DemoLink) "Conectado: Demo, dados simulados" else "Conectado – ${elm?.protocolName ?: ""}$extra")
     }
 
     private fun disconnect() {
@@ -1497,8 +1043,6 @@ class MainActivity : Activity() {
                 btnConnect.isEnabled = true; btnDemo.isEnabled = true; setConnectedUi(false)
                 btnDisc.isEnabled = false; btnPause.isEnabled = false
                 window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-                CarWidget.status(this, "${Car.name} • desconectado")
-                CarService.stop(this)
             }
             setStatus("Desconectado")
         }
@@ -1521,7 +1065,6 @@ class MainActivity : Activity() {
                         if (autoActive) {
                             // conexão automática: continua tentando até o carro voltar
                             setStatus("Conexão perdida (${e.message}) – aguardando o carro para reconectar…")
-                            ui.post { CarWidget.status(this, "${Car.name} • aguardando o carro…") }
                             connectLoop(demo = false)
                         } else {
                             setStatus("Conexão perdida: ${e.message}. Toque em Conectar.")
@@ -1557,16 +1100,12 @@ class MainActivity : Activity() {
         // enquanto a velocidade não foi descoberta, lê tudo (a busca precisa de todos os bytes atualizados)
         // blocos extras só a cada 3 voltas (e sempre na captura guiada), para não deixar a leitura lenta
         val withExtras = phase != null || extraCount++ % 3 == 0
-        val readNow = if (Car.obd) {
-            // OBD2: um pedido por PID; os que mudam rápido (rotação, velocidade, pedal, sonda...) em toda volta,
-            // temperaturas, bateria e tanque a cada 4 voltas
-            if (phase != null || fastCount++ % 4 == 0) lids else lids.filter { it in ObdMap.FAST }.ifEmpty { lids }
-        } else if (fastMode && SpeedMap.known && phase == null && (fastCount++ % 5 != 0))
+        val readNow = if (fastMode && SpeedMap.known && phase == null && (fastCount++ % 5 != 0))
             lids.filter { it in FAST_LIDS || it == SpeedMap.lid }.ifEmpty { lids }
         else if (withExtras) lids else lids.filter { it !in extraLids }
         for (lid in readNow) {
             if (!monitoring) return
-            val d = (if (Car.obd) e.obdRead(lid) else e.renaultRead(lid)) ?: continue
+            val d = e.renaultRead(lid) ?: continue
             got++
             snap[lid] = d
             synchronized(stats) {
@@ -1633,14 +1172,13 @@ class MainActivity : Activity() {
                     when (e.oneResponse) { true -> ", modo rápido ✓"; false -> ", modo normal (o adaptador não aceita o rápido)"; else -> "" }
         } ?: "")
         rate.visibility = View.VISIBLE
-        pushWidget(b, now)
         if (pages[1].visibility == View.VISIBLE) { if (graphMode == 0) drawGraph() else drawMap() }
         if (pages[4].visibility == View.VISIBLE) {
             val sb = StringBuilder()
             synchronized(stats) {
                 for (lid in lids) {
                     val d = b[lid] ?: continue
-                    sb.append("${Car.blockName(lid)}  (${d.size} bytes)\n")
+                    sb.append("21%02X  (%d bytes)\n".format(lid, d.size))
                     d.forEachIndexed { i, x ->
                         val v = x.toInt() and 0xFF
                         val st = stats[lid to i] ?: intArrayOf(v, v)

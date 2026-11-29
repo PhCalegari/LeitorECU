@@ -52,7 +52,7 @@ object Learner {
         val bit get() = key.split(":")[2].let { if (it.startsWith("b")) it.substring(1).toInt() else -1 }
         val isBit get() = bit >= 0
         val confirmed get() = hits >= 2 && hits >= events * 0.75
-        fun describe() = "${Car.blockName(lid)} byte $byte" + (if (isBit) " bit $bit" else " (valor)") + " – $hits/$events vezes"
+        fun describe() = "21%02X byte %d".format(lid, byte) + (if (isBit) " bit $bit" else " (valor)") + " – $hits/$events vezes"
     }
 
     /** [after] = o usuário marcou DEPOIS que aconteceu (ventoinha): compara com o que havia antes do toque. */
@@ -63,17 +63,16 @@ object Learner {
     var lastMsg = ""; private set
 
     /** Bytes de valores analógicos já conhecidos (não entram como candidatos de evento). */
-    private val analog: Set<Pair<Int, Int>> get() = RenaultMap.SIGNALS.filter { !it.key.startsWith("st_") && it.custom == null }
+    private val analog: Set<Pair<Int, Int>> = RenaultMap.SIGNALS.filter { !it.key.startsWith("st_") }
         .flatMap { s -> (0 until s.len).map { s.lid to s.start + it } }.toSet()
 
     fun init(ctx: Context) {
         p = ctx.getSharedPreferences("learn", 0)
         analogSaved.clear()
         p?.getString("analog", "")?.split(",")?.filter { it.isNotBlank() }?.let { analogSaved.addAll(it) }
-        distinct.clear(); pending.clear()          // outro carro: os bytes vistos antes não valem
-        // conferência feita olhando o Painel na partida a frio de 26/11/2026: água 20 °C, ar 21 °C (uma vez; só no Clio)
+        // conferência feita olhando o Painel na partida a frio de 26/11/2026: água 20 °C, ar 21 °C (uma vez)
         val pr = p
-        if (pr != null && !Car.obd && !pr.getBoolean("cold_manual_v1", false)) {
+        if (pr != null && !pr.getBoolean("cold_manual_v1", false)) {
             if (coldList().none { it.endsWith("/manual") })
                 pr.edit().putString("cold", (coldList() + "20,0/21,0/manual").takeLast(10).joinToString(";")).apply()
             pr.edit().putBoolean("cold_manual_v1", true).apply()
@@ -339,7 +338,7 @@ object Learner {
             val lid = k.substring(0, 2).toInt(16); val i = k.substringAfter(":").toInt()
             val known = RenaultMap.SIGNALS.firstOrNull { s -> s.lid == lid && i in s.start until s.start + s.len }
             val name = known?.let { " (${it.name})" } ?: ""
-            lines.add("• ${Car.blockName(lid)} byte $i$name: " + seq.takeLast(5).joinToString(" → ") { "${it.second} (${it.first})" })
+            lines.add("• 21%02X byte %d$name: ".format(lid, i) + seq.takeLast(5).joinToString(" → ") { "${it.second} (${it.first})" })
         }
         return if (lines.isEmpty()) "Nenhum byte lento mudou entre os ${days.size} dias registrados ainda."
         else "Mudaram entre dias (${days.size} dias registrados):\n" + lines.take(12).joinToString("\n")

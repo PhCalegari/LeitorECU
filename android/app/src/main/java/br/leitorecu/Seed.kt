@@ -15,8 +15,7 @@ import org.xmlpull.v1.XmlPullParser
 object Seed {
     private const val FLAG = "applied_v1"
 
-    fun apply(c: Context) {
-        val ctx = c.applicationContext   // sem o desvio por carro da MainActivity: a semente é do Clio
+    fun apply(ctx: Context) {
         val flag = ctx.getSharedPreferences("seed", 0)
         if (flag.getBoolean(FLAG, false)) return
         val files = try { ctx.assets.list("seed") ?: emptyArray() } catch (_: Exception) { emptyArray() }

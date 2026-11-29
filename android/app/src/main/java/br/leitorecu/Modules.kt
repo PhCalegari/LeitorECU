@@ -28,10 +28,6 @@ class Module(
  */
 object LambdaWatch {
     private val h = ArrayDeque<Pair<Long, Double>>()
-
-    /** Troca de carro: esquece as médias. */
-    fun reset() { h.clear(); corr.clear() }
-
     private fun sig(k: String, b: Map<Int, ByteArray>) = RenaultMap.SIGNALS.firstOrNull { it.key == k }?.read(b)
 
     fun feed(b: Map<Int, ByteArray>) {
@@ -68,7 +64,7 @@ object LambdaWatch {
      * AFR estequiométrico da gasolina C E30 (30 % de etanol anidro desde 01/08/2025, Resolução CNPE):
      * 30 % em volume ≈ 31,2 % em massa → 0,688 × 14,7 + 0,312 × 9,0 ≈ 12,9.
      */
-    val AFR_STOICH get() = Fuel.afr()   // 12,9 com gasolina C; muda se escolher etanol (Hi-Flex)
+    const val AFR_STOICH = 12.9
 
     /** 2 = oscilando OK, 1 = rica, 0 = pobre, -1 = parada, 3 = motor frio (malha aberta). */
     fun state(b: Map<Int, ByteArray>): Double? {
@@ -135,12 +131,8 @@ object LambdaWatch {
 }
 
 object Modules {
-    /** Valores já identificados do carro conectado (mapa Renault SIM 32 Vdiag 04 ou OBD2 padrão). */
-    val known: List<Module> get() = if (Car.obd) knownObd else knownSim
-    private val knownSim by lazy { build(RenaultMap.SIM32) }
-    private val knownObd by lazy { build(ObdMap.SIGNALS) }
-
-    private fun build(signals: List<Signal>): List<Module> = signals.map { s ->
+    /** Valores já identificados (mapa Renault SIM 32 Vdiag 04). */
+    val known: List<Module> = RenaultMap.SIGNALS.map { s ->
         Module(s.key, s.name, s.unit, s.dec, s.provisional, false) { b -> s.read(b) }
     } + listOf(
         // velocidade lida da central – posição descoberta automaticamente comparando com o GPS (aba Pista)
@@ -173,16 +165,13 @@ object Modules {
     )
 
     /** Bytes já usados por algum valor identificado. */
-    val usedBytes: Set<Pair<Int, Int>> get() = if (Car.obd) usedObd else usedSim
-    private val usedSim by lazy { used(RenaultMap.SIM32) }
-    private val usedObd by lazy { used(ObdMap.SIGNALS) }
-    private fun used(l: List<Signal>) = l.filter { it.custom == null }.flatMap { s ->
+    val usedBytes: Set<Pair<Int, Int>> = RenaultMap.SIGNALS.flatMap { s ->
         (0 until s.len).map { s.lid to s.start + it }
     }.toSet()
 
     /** Byte ainda sem significado conhecido, mostrado em valor bruto (0-255). */
     fun raw(lid: Int, i: Int) = Module(
-        "raw:%02X:%d".format(lid, i), "${Car.blockName(lid)} byte $i", "bruto (0-255)", 0, true, true
+        "raw:%02X:%d".format(lid, i), "21%02X byte %d".format(lid, i), "bruto (0-255)", 0, true, true
     ) { b -> b[lid]?.let { if (i < it.size) (it[i].toInt() and 0xFF).toDouble() else null } }
 
     private val RAW = Regex("raw:([0-9A-F]{2}):(\\d+)")
@@ -190,7 +179,7 @@ object Modules {
 
     /** Bit aprendido na aba Aprender (ex.: ar-condicionado ligado). */
     fun bit(lid: Int, i: Int, bit: Int, name: String) = Module(
-        "bit:%02X:%d:%d:%s".format(lid, i, bit, name), name, "${Car.blockName(lid)} byte $i bit $bit (aprendido)",
+        "bit:%02X:%d:%d:%s".format(lid, i, bit, name), name, "21%02X byte %d bit %d (aprendido)".format(lid, i, bit),
         0, true, false, text = { if (it > 0) "1" else "0" }
     ) { b -> b[lid]?.let { if (i < it.size) ((it[i].toInt() shr bit) and 1).toDouble() else null } }
 
@@ -206,19 +195,14 @@ object Modules {
 data class CardCfg(val key: String, var big: Boolean)
 
 object DashConfig {
-    /** Um Painel por carro (o do Clio continua em "dash_v1"). */
-    private val PREF get() = "dash_v1" + Car.sfx
+    private const val PREF = "dash_v1"
 
-    fun default(): MutableList<CardCfg> {
-        val list = Modules.known.filter {
+    fun default(): MutableList<CardCfg> =
+        Modules.known.filter {
             it.key !in setOf("pedal1", "pedal2", "st_inj", "st_lenta", "st_pe", "st_fundo", "pedal_aprend", "trip_l", "trip_km",
-                "lambda2", "knock", "avg5_lh", "mix_now", "borb_rel", "maf", "patm", "etanol", "lambda_cmd")
-        }.map { CardCfg(it.key, it.key == "rpm") }.toMutableList()
-        // velocidade logo abaixo da rotação
-        val i = list.indexOfFirst { it.key == "vel_ecu" }
-        if (i > 1) list.add(1, list.removeAt(i))
-        return list
-    }
+                "lambda2", "knock", "avg5_lh", "mix_now")
+        }
+            .map { CardCfg(it.key, it.key == "rpm") }.toMutableList()
 
     fun load(ctx: Context): MutableList<CardCfg> {
         val s = ctx.getSharedPreferences("cfg", 0).getString(PREF, null) ?: return default()

@@ -8,11 +8,9 @@ import kotlin.math.sqrt
 object SpeedMap {
     @Volatile var lid = 0; @Volatile var start = 0; @Volatile var len = 0
     @Volatile var scale = 1.0; @Volatile var offset = 0.0
-    /** No OBD2 padrão a velocidade é o PID 0D (km/h), não precisa ser descoberta. */
-    val known get() = Car.obd || len > 0
+    val known get() = len > 0
 
     fun read(b: Map<Int, ByteArray>): Double? {
-        if (Car.obd) return ObdMap.speed(b)
         if (!known) return null
         val d = b[lid] ?: return null
         if (d.size < start + len) return null
@@ -28,8 +26,7 @@ object SpeedMap {
     @Volatile var dashFactor = 1.0
 
     fun load(p: SharedPreferences) {
-        dashFactor = p.getFloat("dash_factor" + Car.sfx, 1f).toDouble()
-        len = 0
+        dashFactor = p.getFloat("dash_factor", 1f).toDouble()
         val s = p.getString("speed_map", null) ?: return
         val f = s.split(":")
         if (f.size == 5) {
@@ -54,11 +51,11 @@ object SpeedMap {
         return true
     }
 
-    fun saveDash(p: SharedPreferences, f: Double) { dashFactor = f; p.edit().putFloat("dash_factor" + Car.sfx, f.toFloat()).apply() }
+    fun saveDash(p: SharedPreferences, f: Double) { dashFactor = f; p.edit().putFloat("dash_factor", f.toFloat()).apply() }
 
     fun save(p: SharedPreferences) = p.edit().putString("speed_map", "$lid:$start:$len:$scale:$offset").apply()
     fun clear(p: SharedPreferences) { len = 0; p.edit().remove("speed_map").apply() }
-    fun describe() = if (Car.obd) "PID 0D (padrão OBD2)" else if (!known) "não encontrada" else
+    fun describe() = if (!known) "não encontrada" else
         "21%02X byte %d%s × %.4f %+.1f".format(lid, start, if (len == 2) "–${start + 1}" else "", scale, offset)
 }
 

@@ -100,7 +100,6 @@ object Ui {
         "ar" to (0.0 to 70.0), "pedal" to (14.0 to 100.0), "pedal1" to (14.0 to 100.0), "pedal2" to (14.0 to 100.0),
         "avanco" to (-5.0 to 40.0), "inj" to (1.0 to 12.0), "lambda" to (0.05 to 0.9), "lambda2" to (0.05 to 0.9),
         "borb" to (10.0 to 90.0), "rpm_alvo" to (700.0 to 1100.0), "cons_lh" to (0.3 to 10.0),
-        "carga" to (15.0 to 100.0), "vel_ecu" to (0.0 to 140.0),   // OBD2 padrão
     )
 
     fun heatFor(key: String, v: Double): Int? = RANGES[key]?.let { (a, b) -> heat((v - a) / (b - a)) }

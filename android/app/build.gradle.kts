@@ -11,8 +11,8 @@ android {
         applicationId = "br.leitorecu"
         minSdk = 23
         targetSdk = 34
-        versionCode = 24
-        versionName = "1.23"
+        versionCode = 26   // 1.19 de novo (volta de antes do Logan); acima do 25 para instalar por cima
+        versionName = "1.19"
     }
     buildTypes {
         release { isMinifyEnabled = false }

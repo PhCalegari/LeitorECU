@@ -102,18 +102,18 @@ class MapGrid(val key: String, val title: String, val unit: String, val dec: Int
 object Maps {
     private var prefs: SharedPreferences? = null
     private var lastSave = 0L
-    /** No OBD2 padrão não há tempo de injeção: o segundo mapa é o da carga calculada (PID 04). */
-    private fun make() = listOf(
+    val real = listOf(
         MapGrid("avanco", "Mapa de ponto", "°", 2, "avanco"),
-        if (Car.obd) MapGrid("carga", "Mapa de carga", "%", 1, "carga") else MapGrid("inj", "Mapa de injeção", "ms", 2, "inj"),
+        MapGrid("inj", "Mapa de injeção", "ms", 2, "inj"),
     )
-    var real = make(); private set
-    var demo = make(); private set
+    val demo = listOf(
+        MapGrid("avanco", "Mapa de ponto", "°", 2, "avanco"),
+        MapGrid("inj", "Mapa de injeção", "ms", 2, "inj"),
+    )
     var usingDemo = false
 
     fun init(ctx: Context) {
         prefs = ctx.getSharedPreferences("maps", 0)
-        real = make(); demo = make()
         real.forEach { it.load(prefs!!) }
     }
 
