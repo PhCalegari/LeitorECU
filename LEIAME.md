@@ -17,7 +17,7 @@ Foi feito e testado num **Renault Clio II 1.0 16V Hi-Power 2005 (Brasil)**, moto
    - **Simuladores:** "Simulador" (OBD2 padrão) e "Simulador Renault" servem para testar sem o carro.
 
 ## App Android (APK)
-O arquivo pronto para instalar é [`apk/LeitorECU.apk`](apk/LeitorECU.apk). Ele roda no Android 6 ou mais novo e conecta em adaptadores ELM327 **Bluetooth LE**.
+O arquivo pronto para instalar é [`apk/LeitorECU.apk`](apk/LeitorECU.apk). Ele roda no Android 6 ou mais novo (celular ou multimídia) e conecta em adaptadores ELM327 **Bluetooth comum (pareado), Bluetooth LE ou Wi-Fi**. Funciona no Clio SIM 32 (modo Renault) e em carros com **OBD2 padrão**, como o Logan 2015 (ver abaixo).
 - Para instalar, copie o arquivo para o celular, abra e permita "instalar apps desta fonte". O Play Protect pode avisar que o app é desconhecido, porque foi assinado com a chave de teste.
 - Tem quatro telas:
   - **Painel** configurável: em **Personalizar**, você escolhe os medidores, a ordem (▲▼) e quais ficam **grandes**. Além dos valores identificados, dá para adicionar **bytes ainda sem nome** que estejam variando (mostrados em valor bruto).
@@ -33,6 +33,46 @@ O arquivo pronto para instalar é [`apk/LeitorECU.apk`](apk/LeitorECU.apk). Ele 
   - **Bytes**: os blocos `21A0` a `21A4` (✓ = já identificado) e a captura guiada, que salva em `Downloads/LeitorECU/`.
 - O botão **Demo** simula a central e serve para ver as telas sem o carro.
 - O código-fonte (Kotlin, sem dependências externas) está em [`android/`](android/). Para compilar, use JDK 17 e Android SDK 34, criando `android/local.properties` com `sdk.dir=...`, e rode `gradlew assembleDebug`.
+
+## Outros carros: OBD2 padrão (ex.: Logan 2015 1.0 16V) – app 1.20
+Ao conectar, o app descobre sozinho qual é o carro:
+- **Clio SIM 32**: a central responde `0100` sem nenhum PID e recusa o modo 01. Continua no modo Renault (`21A0`–`21A4`).
+- **OBD2 padrão**: a central lista os PIDs no `0100`/`0120`/`0140` e responde `010C`. É o caso de carros com OBDBr-2, como o Logan 2015 1.0 16V Hi-Flex (motor D4D, diagnóstico pela rede CAN). O app tenta os protocolos Automático, CAN 11 bits 500k (`ATSP6`) e KWP rápido.
+
+No perfil OBD2, cada PID vira um "bloco", com os mesmos nomes de valor do Clio. Por isso Painel, Gráfico, Pista, mapas, saúde do motor e consumo funcionam iguais:
+
+| Valor | PID | Conversão (norma SAE J1979) |
+|---|---|---|
+| Rotação | `0C` | (256A+B)/4 rpm |
+| Velocidade | `0D` | A km/h (direto da central, sem precisar do GPS) |
+| Pressão do coletor | `0B` | A × 10 mbar |
+| Temperatura da água / do ar | `05` / `0F` | A − 40 °C |
+| Avanço | `0E` | A/2 − 64 ° |
+| Pedal / borboleta | `49`, `4A` / `11`, `45` | A × 100/255 % |
+| Sonda dianteira / traseira | `14` / `15` | A/200 V |
+| Correção curta / longa | `06` / `07` | curta em byte bruto (128 = neutro, igual ao PR035 do Clio); longa em % |
+| Malha fechada / corte | `03` | 2 = malha fechada; 4 com sonda < 0,2 V e motor girando = corte na desaceleração |
+| Carga, bateria, tanque, pressão atm., MAF, λ pedido, etanol | `04`, `42`, `2F`, `33`, `10`, `44`, `52` | só se a central tiver |
+
+- **Consumo**: o OBD2 não informa o tempo de injeção. O app calcula o ar que entra no motor: pelo MAF, se houver, ou por pressão do coletor × 999 cm³ × rotação ÷ temperatura do ar, com eficiência volumétrica de 0,80. Depois divide pela relação ar/combustível e aplica as correções da sonda. Em *Consumo e calibração*, escolha o que tem no tanque: gasolina E30, meio a meio ou etanol. Contas de referência: lenta (760 rpm, 330 mbar) ≈ 0,7 L/h; 90 km/h em 5ª (2.900 rpm, 720 mbar) ≈ 15,6 km/L. O número fica certo depois de **uma calibração no abastecimento**.
+- **Marchas**: relações do câmbio JH (3,73 · 2,05 · 1,39 · 1,03 · 0,76). As fichas do Logan divergem no diferencial (4,07 ou 4,92) e no pneu, então o app **descobre a escala sozinho**: depois de umas 60 leituras estáveis em 2 marchas ou mais, a marcha aparece. Até lá a aba Pista mostra "?" e o progresso.
+- **Mapas** (aba Gráfico): ponto e **carga** (no lugar da injeção).
+- **Diag.**: códigos de falha no formato CAN, mais VIN, calibração e nome da central (modo 09).
+- **Cada carro tem seus próprios dados**: consumo, marchas, mapas, saúde, Painel e Aprender são separados. Trocar de carro não mistura nada.
+- **Demo OBD2 padrão** no menu ⋮ simula uma central CAN, para ver as telas sem o carro.
+
+## Multimídia (central do carro)
+- **Instalação**: copie o `apk/LeitorECU.apk` para um pendrive, abra na multimídia e permita "fontes desconhecidas". Bluetooth LE, GPS e tela de toque não são obrigatórios para instalar.
+- **Adaptador**: menu ⋮ → *Adaptador*.
+  - **Bluetooth**: primeiro usa o adaptador **pareado** nas configurações (ELM327 Bluetooth comum, PIN 1234 ou 0000; é o mais usado em multimídia). Se não houver, procura um adaptador Bluetooth LE.
+  - **Wi-Fi**: IP e porta do adaptador, padrão `192.168.0.10:35000`.
+- **Abrir junto com a multimídia**: menu ⋮ → *Abrir junto com a multimídia*. Escolha "na tela" ou "em segundo plano"; esta segunda opção deixa só o widget e a notificação. O app abre quando a multimídia liga e conecta sozinho.
+  - O app escuta o aviso de "ligou" do Android (`BOOT_COMPLETED`) e os avisos de multimídias que só "acordam" (`ACC_ON`, `com.fyt.boot.ACCON`, QUICKBOOT).
+  - No Android 10 ou mais novo, abrir sozinho exige a permissão **"Sobrepor a outros apps"**. O app pede ao ligar a opção.
+  - Algumas multimídias também pedem liberar o app em "Iniciar automaticamente" ou "Apps em segundo plano".
+- **Segundo plano**: uma notificação fixa ("LeitorECU – conectado") impede que o Android feche o app quando o GPS ou a música vão para a frente. Se a multimídia só dorme com a chave desligada, o app continua aberto e reconecta sozinho quando o carro liga.
+- **Widget**: segure num espaço vazio da tela inicial → Widgets → LeitorECU. Ele mostra 1 valor grande e 3 pequenos (padrão: consumo agora, média da viagem, L/h e temperatura) e atualiza a cada 2 s. Para trocar os valores: menu ⋮ → *Widget: escolher valores* (qualquer valor do Painel).
+- **Tela larga**: o Painel usa 3 colunas a partir de 640 dp e 4 colunas a partir de 960 dp (multimídia deitada).
 
 ## Abas (app para PC)
 - **Painel:** valores convertidos (rotação, pressão do coletor, temperaturas, avanço, injeção, sonda lambda, bateria e outros). Pode gravar tudo em CSV.

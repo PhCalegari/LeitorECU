@@ -42,6 +42,9 @@ object Fuel {
         factor = p.getFloat("factor", 1f).toDouble()
         tripL = p.getFloat("tripL", 0f).toDouble()
         tripKm = p.getFloat("tripKm", 0f).toDouble()
+        ethanolPct = p.getInt("ethanol", 30)
+        lastTick = 0L
+        window.clear()
         // conta nova com a vazão/pressão/tempo morto reais do bico (uma vez): o fator provisório de 1,15 volta a 1,0
         // (a física nova já explica a diferença); quem calibrou no abastecimento mantém o seu fator.
         // A viagem recomeça do zero com a conta nova.
@@ -56,8 +59,54 @@ object Fuel {
     private fun sig(key: String, b: Map<Int, ByteArray>) =
         RenaultMap.SIGNALS.firstOrNull { it.key == key }?.read(b)
 
+    // ---------- combustível (Hi-Flex): % de etanol no tanque ----------
+    /** % de etanol em volume: 30 = gasolina C (E30), 100 = etanol. Escolhido no menu Consumo (ou lido no PID 52). */
+    var ethanolPct = 30; private set
+
+    fun setEthanol(pct: Int) { ethanolPct = pct; prefs?.edit()?.putInt("ethanol", pct)?.apply() }
+
+    /** Etanol em uso: o que a central informa (PID 52, se tiver) ou o escolhido. */
+    private fun ethanol(b: Map<Int, ByteArray>?): Double =
+        (b?.let { sig("etanol", it) }?.takeIf { it in 1.0..100.0 } ?: ethanolPct.toDouble()) / 100
+
+    /** Relação ar/combustível estequiométrica pela mistura (gasolina pura 14,7; etanol 9,0; fração em massa). */
+    fun afr(b: Map<Int, ByteArray>? = null): Double {
+        val v = ethanol(b)
+        val wE = v * 0.789 / (v * 0.789 + (1 - v) * 0.745)
+        return 14.7 * (1 - wE) + 9.0 * wE
+    }
+
+    private fun density(b: Map<Int, ByteArray>?): Double { val v = ethanol(b); return 0.745 * (1 - v) + 0.789 * v }
+
+    // ---------- OBD2 padrão (Logan 2015 1.0 16V): consumo pelo ar que entra no motor ----------
+    private const val DISPLACEMENT_L = 0.999    // D4D 1.0 16V
+    private const val VE = 0.80                 // eficiência volumétrica típica em carga parcial (o fator ajusta o resto)
+
+    /**
+     * O OBD2 padrão não informa o tempo de injeção. Massa de ar: MAF (PID 10) se a central tiver; senão pela
+     * "densidade de velocidade" (coletor × cilindrada × rotação ÷ temperatura do ar), como a própria central calcula.
+     * Combustível = ar ÷ (AFR × λ pedido) × (1 + correções curta e longa). Lenta 760 rpm, 330 mbar, 40 °C ≈ 0,7 L/h.
+     */
+    private fun obdLh(b: Map<Int, ByteArray>): Double? {
+        val rpm = sig("rpm", b) ?: return null
+        if (rpm < 100) return 0.0
+        if (RenaultMap.fuelCut(b)) return 0.0
+        val airGs = sig("maf", b)?.takeIf { it > 0.3 } ?: run {
+            val mapKpa = (sig("map", b) ?: return null) / 10.0
+            val tK = (sig("ar", b) ?: 30.0) + 273.15
+            // n = P·V/(R·T) por ciclo de 2 voltas; ar seco R = 287,05 J/(kg·K)
+            mapKpa * 1000 * (DISPLACEMENT_L / 1000) / 2 * (rpm / 60) * VE / (287.05 * tK) * 1000
+        }
+        val lam = sig("lambda_cmd", b)?.takeIf { it in 0.7..1.3 } ?: 1.0
+        val trims = if (RenaultMap.closedLoop(b))
+            ((sig("corr", b) ?: 128.0) - 128) / 128 + (sig("corr_lt", b) ?: 0.0) / 100 else (sig("corr_lt", b) ?: 0.0) / 100
+        val fuelGs = airGs / (afr(b) * lam) * (1 + trims.coerceIn(-0.4, 0.4))
+        return fuelGs * 3.6 / density(b) * factor
+    }
+
     /** Litros por hora agora (null se faltam dados). */
     fun lh(b: Map<Int, ByteArray>): Double? {
+        if (Car.obd) return obdLh(b)
         val rpm = sig("rpm", b) ?: return null
         val inj = sig("inj", b) ?: return null
         if (rpm < 100) return 0.0
