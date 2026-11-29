@@ -66,6 +66,9 @@ No perfil OBD2, cada PID vira um "bloco", com os mesmos nomes de valor do Clio. 
 - **Adaptador**: menu ⋮ → *Adaptador*.
   - **Bluetooth**: primeiro usa o adaptador **pareado** nas configurações (ELM327 Bluetooth comum, PIN 1234 ou 0000; é o mais usado em multimídia). Se não houver, procura um adaptador Bluetooth LE.
   - **Wi-Fi**: IP e porta do adaptador, padrão `192.168.0.10:35000`.
+- **Escolher adaptador Bluetooth** (menu ⋮, app 1.21): lista **tudo** o que o Bluetooth do aparelho enxerga (pareados, Bluetooth LE e Bluetooth comum não pareado, ★ = nome de OBD) e salva o escolhido. Se o ELM327 não aparecer nem aqui nem no Bluetooth da multimídia, o Bluetooth dela serve só para telefone e música: use um ELM327 Wi-Fi. No Android 11 ou mais antigo, a Localização precisa estar ligada para a busca funcionar (o app avisa).
+- **Log da comunicação** (Diag.): registra a busca do adaptador, os pedidos à central e as respostas. O botão **Compartilhar** manda o log por WhatsApp ou e-mail.
+- **Falhas** (Diag.): no CAN, a resposta de cada módulo é lida separada. "Permanentes" lê o modo 0A: o OBDBr-2 não deixa o "Apagar" tirar essas falhas. Se a central recusar o apagar, o app mostra o motivo (ex.: `7F 04 22` = desligue o motor e deixe só a ignição). Depois de apagar, o app lê de novo para conferir.
 - **Abrir junto com a multimídia**: menu ⋮ → *Abrir junto com a multimídia*. Escolha "na tela" ou "em segundo plano"; esta segunda opção deixa só o widget e a notificação. O app abre quando a multimídia liga e conecta sozinho.
   - O app escuta o aviso de "ligou" do Android (`BOOT_COMPLETED`) e os avisos de multimídias que só "acordam" (`ACC_ON`, `com.fyt.boot.ACCON`, QUICKBOOT).
   - No Android 10 ou mais novo, abrir sozinho exige a permissão **"Sobrepor a outros apps"**. O app pede ao ligar a opção.

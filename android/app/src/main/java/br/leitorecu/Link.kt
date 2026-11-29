@@ -63,15 +63,19 @@ class BleLink(private val ctx: Context, private val device: BluetoothDevice) : L
     private var tx: BluetoothGattCharacteristic? = null
     private var noResponse = false
     @Volatile private var up = false
-    private val ready = CountDownLatch(1)
+    @Volatile private var ready = CountDownLatch(1)
+    @Volatile private var lastStatus = 0
     private val writeDone = Semaphore(0)
 
     override val connected get() = up
 
     private val cb = object : BluetoothGattCallback() {
         override fun onConnectionStateChange(g: BluetoothGatt, status: Int, newState: Int) {
+            CommLog.add("  BLE: estado $newState, status $status")
+            lastStatus = status
             if (newState == BluetoothProfile.STATE_CONNECTED && status == BluetoothGatt.GATT_SUCCESS) {
-                g.discoverServices()
+                Thread.sleep(400)          // algumas multimídias perdem a descoberta se pedida na hora
+                if (!g.discoverServices()) { CommLog.add("  BLE: descoberta de serviços não iniciou"); ready.countDown() }
             } else {
                 up = false
                 ready.countDown()
@@ -80,14 +84,19 @@ class BleLink(private val ctx: Context, private val device: BluetoothDevice) : L
         }
 
         override fun onServicesDiscovered(g: BluetoothGatt, status: Int) {
+            CommLog.add("  BLE: serviços (status $status): " + g.services.joinToString(" ") { sv ->
+                sv.uuid.toString().substring(4, 8) + "[" + sv.characteristics.joinToString(",") { it.uuid.toString().substring(4, 8) } + "]"
+            })
             val chars = g.services.flatMap { it.characteristics }
             val notifyMask = BluetoothGattCharacteristic.PROPERTY_NOTIFY or BluetoothGattCharacteristic.PROPERTY_INDICATE
             val writeMask = BluetoothGattCharacteristic.PROPERTY_WRITE or BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE
             val rx = pick(chars.filter { it.properties and notifyMask != 0 }, listOf("fff1", "ffe1"))
             val t = pick(chars.filter { it.properties and writeMask != 0 }, listOf("fff2", "ffe1"))
             if (rx == null || t == null) {
+                CommLog.add("  BLE: não achei onde receber/enviar (não parece um ELM327)")
                 ready.countDown(); return
             }
+            CommLog.add("  BLE: recebe em ${rx.uuid.toString().substring(4, 8)}, envia em ${t.uuid.toString().substring(4, 8)}")
             tx = t
             noResponse = t.properties and BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE != 0
             g.setCharacteristicNotification(rx, true)
@@ -108,6 +117,7 @@ class BleLink(private val ctx: Context, private val device: BluetoothDevice) : L
         }
 
         override fun onDescriptorWrite(g: BluetoothGatt, d: BluetoothGattDescriptor, status: Int) {
+            CommLog.add("  BLE: notificações ligadas (status $status)")
             up = true
             ready.countDown()
         }
@@ -133,15 +143,23 @@ class BleLink(private val ctx: Context, private val device: BluetoothDevice) : L
         return list.firstOrNull()
     }
 
+    /** Até 3 tentativas: o erro 133 (GATT_ERROR) do Android é comum na 1ª conexão BLE e some tentando de novo. */
     fun connect(): BleLink {
-        gatt = if (Build.VERSION.SDK_INT >= 23)
-            device.connectGatt(ctx, false, cb, BluetoothDevice.TRANSPORT_LE)
-        else device.connectGatt(ctx, false, cb)
-        if (!ready.await(20, TimeUnit.SECONDS) || !up) {
-            close()
-            throw IOException("Não foi possível conectar ao adaptador (o celular está conectado em outro app?)")
+        for (n in 1..3) {
+            CommLog.add("  BLE: conectando em ${device.address} (tentativa $n/3)")
+            ready = CountDownLatch(1)
+            lastStatus = 0
+            gatt = if (Build.VERSION.SDK_INT >= 23)
+                device.connectGatt(ctx, false, cb, BluetoothDevice.TRANSPORT_LE)
+            else device.connectGatt(ctx, false, cb)
+            if (ready.await(15, TimeUnit.SECONDS) && up) return this
+            CommLog.add("  BLE: não conectou (status $lastStatus)")
+            try { gatt?.disconnect(); gatt?.close() } catch (_: Exception) {}
+            gatt = null
+            Thread.sleep(1200)
         }
-        return this
+        close()
+        throw IOException("Não foi possível conectar ao adaptador BLE (status $lastStatus). Ignição ligada? Outro app/celular conectado nele?")
     }
 
     override fun writeBytes(data: ByteArray) {

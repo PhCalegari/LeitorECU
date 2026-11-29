@@ -1,7 +1,25 @@
 package br.leitorecu
 
+/**
+ * Log da comunicação (últimas ~600 linhas): etapas da conexão e os comandos "de verdade" (inicialização, falhas,
+ * identificação). As leituras do Painel não entram, para não encher. Aparece em Diag. → Log da comunicação.
+ */
+object CommLog {
+    private val lines = ArrayDeque<String>()
+    private val fmt = java.text.SimpleDateFormat("HH:mm:ss.SSS", java.util.Locale.US)
+
+    @Synchronized fun add(s: String) {
+        val t = fmt.format(java.util.Date())
+        for (l in s.split("\n")) lines.addLast("$t  $l")
+        while (lines.size > 600) lines.removeFirst()
+    }
+
+    @Synchronized fun text(): String = lines.joinToString("\n")
+    @Synchronized fun clear() = lines.clear()
+}
+
 /** Driver ELM327 + serviços KWP2000 usados pela SIM 32 do Clio. */
-class Elm327(private val link: Link, private val log: (String) -> Unit) {
+class Elm327(private val link: Link, private val log: (String) -> Unit = { CommLog.add(it) }) {
     var version = ""
     var protocolName = ""
 
@@ -148,17 +166,38 @@ class Elm327(private val link: Link, private val log: (String) -> Unit) {
     }
 
     /** Modo 09 (OBD2 padrão): 02 = VIN, 04 = calibração, 0A = nome da central. Texto ASCII ou null. */
+    /**
+     * Junta as respostas CAN do ELM327 (cabeçalhos desligados) em mensagens inteiras, UMA POR MÓDULO:
+     *   quadro único:   "43 01 01 33"                         -> "43010133"
+     *   vários quadros: "00A" / "0: 43 03 01 33 01" / "1: 71 ..." -> "430301330171..." cortado no tamanho (0x00A bytes)
+     * Antes as respostas de módulos diferentes eram emendadas e os códigos saíam embaralhados.
+     */
+    private fun canMessages(raw: List<String>): List<String> {
+        val out = ArrayList<String>()
+        var cur: StringBuilder? = null
+        var want = 0
+        fun flush() { cur?.let { out.add(it.toString().take(want * 2)) }; cur = null }
+        for (l0 in raw) {
+            val l = l0.replace(" ", "").uppercase()
+            when {
+                Regex("^[0-9A-F]{3}$").matches(l) -> { flush(); cur = StringBuilder(); want = l.toInt(16) }
+                Regex("^[0-9A-F]:[0-9A-F]+$").matches(l) && cur != null -> cur!!.append(l.substring(2))
+                l.isNotEmpty() && l.all { it in "0123456789ABCDEF" } -> { flush(); out.add(l) }
+            }
+        }
+        flush()
+        return out
+    }
+
     fun mode09(info: Int): String? {
         val tag = "49%02X".format(info)
-        val lines = hexLines(send("09%02X".format(info), 5000))
+        val raw = send("09%02X".format(info), 5000)
         val sb = StringBuilder()
         if (isCan) {
-            val all = lines.filter { it.length != 3 }.joinToString("")   // "014" = tamanho; "0:", "1:" já saíram
-            val i = all.indexOf(tag)
-            if (i < 0) return null
-            sb.append(all.substring(i + 6))           // pula 49 xx e o byte de quantidade
+            val m = canMessages(raw).firstOrNull { it.startsWith(tag) } ?: return null
+            sb.append(m.substring(6))                 // pula 49 xx e o byte de quantidade
         } else {
-            for (l in lines) {                        // linha K: uma mensagem por linha, com número de sequência
+            for (l in hexLines(raw)) {                // linha K: uma mensagem por linha, com número de sequência
                 val i = l.indexOf(tag)
                 if (i >= 0) sb.append(l.substring(i + 6))
             }
@@ -177,16 +216,37 @@ class Elm327(private val link: Link, private val log: (String) -> Unit) {
         "PIDs suportados (modo 01)" to supported.sorted().joinToString(" ") { "%02X".format(it) },
     )
 
+    /** Resposta bruta do último pedido de falhas (para mostrar quando algo dá errado). */
+    var lastRaw = ""; private set
+
+    /** Resposta negativa "7F <serviço> <motivo>" traduzida, ou null. */
+    private fun negative(raw: List<String>, service: String): String? {
+        val all = (if (isCan) canMessages(raw) else hexLines(raw))
+        val m = all.firstOrNull { it.startsWith("7F$service") } ?: return null
+        val code = m.substring(4).take(2)
+        return when (code) {
+            "22" -> "a central recusou: condições não corretas (7F $service 22). Desligue o MOTOR e deixe só a ignição ligada."
+            "11", "12" -> "a central não aceita esse pedido (7F $service $code)."
+            "31" -> "pedido fora da faixa (7F $service 31)."
+            "33" -> "acesso negado (7F $service 33)."
+            "78" -> "a central pediu para esperar e não terminou (7F $service 78)."
+            else -> "a central recusou (7F $service $code)."
+        }
+    }
+
+    /**
+     * Códigos de falha: 03 = armazenados, 07 = pendentes, 0A = permanentes (OBDBr-2: só somem sozinhos, depois de a
+     * central conferir que o defeito acabou; o "apagar" não tira).
+     * No CAN cada módulo responde "43 <quantidade> <códigos...>"; na linha K, "43 <3 códigos>" por linha.
+     */
     fun readDtcs(mode: String): List<String> {
-        val resp = if (mode == "03") "43" else "47"
+        val resp = (mode.toInt(16) + 0x40).let { "%02X".format(it) }
         val out = mutableListOf<String>()
-        val raw = hexLines(send(mode, 10000))
-        // CAN: "00A" (tamanho) + "0:43 02 01 33 ..." + "1:..." -> junta tudo e pula o byte de quantidade de códigos
-        val msgs = if (isCan) {
-            val all = raw.filter { it.length != 3 }.joinToString("")
-            val i = all.indexOf(resp)
-            if (i < 0 || all.length < i + 4) emptyList() else listOf(resp + all.substring(i + 4))
-        } else raw
+        val raw = send(mode, 10000)
+        lastRaw = raw.joinToString(" | ").ifEmpty { "(sem resposta)" }
+        val msgs = if (isCan) canMessages(raw).filter { it.startsWith(resp) && it.length >= 4 }
+            .map { resp + it.substring(4) }           // tira o byte de quantidade
+        else hexLines(raw)
         for (h in msgs) {
             if (!h.startsWith(resp)) continue
             val body = h.substring(2)
@@ -197,10 +257,18 @@ class Elm327(private val link: Link, private val log: (String) -> Unit) {
                 j += 4
             }
         }
+        negative(raw, mode)?.let { lastRaw = it + "\nResposta: " + lastRaw }
         return out
     }
 
-    fun clearDtcs(): Boolean = hexLines(send("04", 10000)).any { "44" in it }
+    /** Apaga as falhas (modo 04). null = apagou; senão o motivo. */
+    fun clearDtcs(): String? {
+        val raw = send("04", 10000)
+        lastRaw = raw.joinToString(" | ").ifEmpty { "(sem resposta)" }
+        val msgs = if (isCan) canMessages(raw) else hexLines(raw)
+        if (msgs.any { it.startsWith("44") }) return null
+        return negative(raw, "04") ?: "a central não confirmou. Resposta: $lastRaw"
+    }
 
     companion object {
         fun decodeDtc(h: String): String {

@@ -11,8 +11,8 @@ android {
         applicationId = "br.leitorecu"
         minSdk = 23
         targetSdk = 34
-        versionCode = 21
-        versionName = "1.20"
+        versionCode = 24
+        versionName = "1.23"
     }
     buildTypes {
         release { isMinifyEnabled = false }

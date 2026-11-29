@@ -140,6 +140,7 @@ class MainActivity : Activity() {
         m.add(0, 7, 6, "Conectar sozinho").apply { isCheckable = true; isChecked = autoPref() }
         m.add(0, 11, 7, "Abrir junto com a multimídia").apply { isCheckable = true; isChecked = bootPref() }
         m.add(0, 12, 8, "Adaptador: " + if (wifiPref()) "Wi-Fi" else "Bluetooth")
+        if (!wifiPref()) m.add(0, 13, 8, "Escolher adaptador Bluetooth")
         m.add(0, 8, 9, "Modo diurno / noturno")
         pm.setOnMenuItemClickListener { item ->
             when (item.itemId) {
@@ -149,6 +150,7 @@ class MainActivity : Activity() {
                 10 -> chooseWidget()
                 11 -> chooseBoot()
                 12 -> chooseAdapter()
+                13 -> chooseDevice()
                 3 -> disconnect()
                 4 -> { monitoring = !monitoring; btnPause.text = if (monitoring) "Pausar" else "Retomar" }
                 5 -> { showPage(0); showCustomize() }
@@ -208,6 +210,98 @@ class MainActivity : Activity() {
                         }.setNegativeButton("Agora não", null).show()
                 }
             }.setNegativeButton("Cancelar", null).show()
+    }
+
+    /**
+     * Lista TUDO o que o Bluetooth deste aparelho enxerga (pareados, Bluetooth LE e Bluetooth comum não pareado),
+     * sem filtrar pelo nome, e salva o escolhido. Se a lista vier vazia, o Bluetooth da multimídia não está disponível
+     * para os apps (módulo só de telefone/música): use um ELM327 Wi-Fi.
+     */
+    private fun chooseDevice() {
+        val missing = neededPermissions().filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
+        if (missing.isNotEmpty()) { requestPermissions(missing.toTypedArray(), 1); return }
+        val ad = adapter()
+        if (ad == null || !ad.isEnabled) {
+            AlertDialog.Builder(this).setTitle("Bluetooth indisponível")
+                .setMessage(if (ad == null) "Este aparelho não oferece Bluetooth aos apps. Use um ELM327 Wi-Fi (menu ⋮ → Adaptador)."
+                else "Ligue o Bluetooth e tente de novo.").setPositiveButton("OK", null).show()
+            return
+        }
+        data class Item(val d: BluetoothDevice, val kind: String)
+        val items = ArrayList<Item>()
+        val labels = ArrayList<String>()
+        val aa = ArrayAdapter(this, android.R.layout.simple_list_item_1, labels)
+        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(8), dp(16), 0) }
+        val info = text("Procurando por 15 s… Ligue a ignição (o adaptador acende).", 12f, MUTED)
+        col.addView(info)
+        if (needsLocationWarning()) col.addView(text("⚠ A Localização está desligada: neste Android a busca não acha nada sem ela.", 13f, Ui.RED))
+        val lv = android.widget.ListView(this).apply { adapter = aa }
+        col.addView(lv, LinearLayout.LayoutParams(-1, dp(320)))
+        fun add(d: BluetoothDevice, name: String?, kind: String, how: String, elmService: Boolean = false) = ui.post {
+            val i = items.indexOfFirst { it.d.address == d.address && it.kind == kind }
+            val obd = elmService || OBD_NAMES.any { it in (name ?: "").uppercase() }
+            val label = (if (obd) "★ " else "") + (name ?: "(sem nome)") + "\n" + d.address + "  •  " + how +
+                    (if (elmService) " • serviço de ELM327" else "")
+            if (i >= 0) {
+                // a mesma placa pode chegar primeiro sem nome/serviço e depois completa: atualiza a linha
+                if (obd && !labels[i].startsWith("★")) { labels[i] = label; aa.notifyDataSetChanged() }
+                return@post
+            }
+            items.add(Item(d, kind))
+            labels.add(label)
+            aa.notifyDataSetChanged()
+        }
+        val bonded = try { ad.bondedDevices ?: emptySet() } catch (_: SecurityException) { emptySet() }
+        for (d in bonded) add(d, d.name, if (d.type == BluetoothDevice.DEVICE_TYPE_LE) "le" else "classic", "pareado")
+        CommLog.add("Escolher adaptador: ${bonded.size} pareado(s), BLE=${ad.bluetoothLeScanner != null}, localização=${locationOn()}")
+        val scanner = ad.bluetoothLeScanner
+        val cb = object : ScanCallback() {
+            override fun onScanResult(type: Int, r: ScanResult) {
+                add(r.device, r.scanRecord?.deviceName ?: r.device.name, "le", "Bluetooth LE", elmLike(r)) }
+            override fun onScanFailed(errorCode: Int) { CommLog.add("  busca BLE falhou: código $errorCode") }
+        }
+        val rx = object : android.content.BroadcastReceiver() {
+            override fun onReceive(c: Context, i: Intent) {
+                val d: BluetoothDevice = (if (Build.VERSION.SDK_INT >= 33)
+                    i.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE, BluetoothDevice::class.java)
+                else @Suppress("DEPRECATION") i.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE)) ?: return
+                add(d, i.getStringExtra(BluetoothDevice.EXTRA_NAME) ?: d.name, "classic", "Bluetooth comum")
+            }
+        }
+        var stopped = false
+        fun stop() {
+            if (stopped) return
+            stopped = true
+            try { scanner?.stopScan(cb) } catch (_: Exception) {}
+            try { ad.cancelDiscovery() } catch (_: Exception) {}
+            try { unregisterReceiver(rx) } catch (_: Exception) {}
+            CommLog.add("Escolher adaptador: viu " + labels.joinToString("; ") { it.replace("\n", " ") })
+        }
+        try { scanner?.startScan(null, fastScan(), cb) } catch (e: Exception) { CommLog.add("  busca BLE não iniciou: ${e.message}") }
+        try {
+            registerReceiver(rx, android.content.IntentFilter(BluetoothDevice.ACTION_FOUND))
+            if (!ad.startDiscovery()) CommLog.add("  busca de Bluetooth comum não iniciou")
+        } catch (e: Exception) { CommLog.add("  busca de Bluetooth comum falhou: ${e.message}") }
+        val dlg = AlertDialog.Builder(this).setTitle("Escolher adaptador").setView(col)
+            .setNegativeButton("Fechar", null).create()
+        dlg.setOnDismissListener { stop() }
+        ui.postDelayed({
+            stop()
+            if (dlg.isShowing) info.text = if (labels.isEmpty())
+                "Nada encontrado. Se o ELM327 também não aparece no Bluetooth da multimídia, o Bluetooth dela é só para " +
+                        "telefone/música e não aceita OBD: use um ELM327 Wi-Fi (menu ⋮ → Adaptador)."
+            else "Busca terminada. ★ = nome de adaptador OBD. Toque no seu."
+        }, 15_000)
+        lv.setOnItemClickListener { _, _, pos, _ ->
+            val it = items[pos]
+            getSharedPreferences("cfg", 0).edit().putString("addr", it.d.address).putString("addr_kind", it.kind)
+                .putBoolean("wifi", false).apply()
+            CommLog.add("Escolhido: ${it.d.name} ${it.d.address} (${it.kind})")
+            dlg.dismiss()
+            Toast.makeText(this, "Adaptador salvo. Conectando…", Toast.LENGTH_SHORT).show()
+            if (elm == null && !autoActive) askPermissionsAndConnect()
+        }
+        dlg.show()
     }
 
     /** Tipo de adaptador: Bluetooth (clássico pareado ou BLE, automático) ou Wi-Fi (IP e porta). */
@@ -540,7 +634,11 @@ class MainActivity : Activity() {
         return sp
     }
 
-    private fun setStatus(s: String) = ui.post { lastStatus = s; status.text = statusText(s) }
+    private fun setStatus(s: String) {
+        if (s != lastLogged) { CommLog.add("• $s"); lastLogged = s }
+        ui.post { lastStatus = s; status.text = statusText(s) }
+    }
+    @Volatile private var lastLogged = ""
 
     private fun fmt(v: Double, dec: Int) = String.format(br, "%.${dec}f", v)
 
@@ -996,8 +1094,11 @@ class MainActivity : Activity() {
                 intArrayOf(Color.parseColor("#A3ACB5"), Ui.RED)))
         }
         col.addView(buttonRow(button("Ler códigos") { readDtcs("03") }, button("Pendentes") { readDtcs("07") }, clear))
+        // OBDBr-2: falhas permanentes (o "apagar" não tira; somem sozinhas quando a central confere que o defeito acabou)
+        col.addView(buttonRow(button("Permanentes") { readDtcs("0A") }, button("Log da comunicação") { showLog() }),
+            LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
         diagOut = text("Toque em “Ler códigos” para ver as falhas guardadas na central.", 15f).apply {
-            background = rounded(CARD); setPadding(dp(12), dp(12), dp(12), dp(12))
+            background = rounded(CARD); setPadding(dp(12), dp(12), dp(12), dp(12)); setTextIsSelectable(true)
         }
         col.addView(diagOut, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
         col.addView(text("Central", 13f, MUTED).apply { setPadding(dp(4), dp(14), 0, dp(4)) })
@@ -1037,10 +1138,14 @@ class MainActivity : Activity() {
         diagOut.text = "Lendo..."
         jobs.put {
             val codes = e.readDtcs(mode)
-            val tipo = if (mode == "03") "armazenado(s)" else "pendente(s)"
+            val raw = e.lastRaw
+            val tipo = when (mode) { "03" -> "armazenado(s)"; "07" -> "pendente(s)"; else -> "permanente(s)" }
             ui.post {
-                diagOut.text = if (codes.isEmpty()) "Nenhum código $tipo." else
-                    "${codes.size} código(s) $tipo:\n\n" + codes.joinToString("\n") { "$it – ${Elm327.describe(it)}" }
+                diagOut.text = (if (codes.isEmpty()) "Nenhum código $tipo." else
+                    "${codes.size} código(s) $tipo:\n\n" + codes.joinToString("\n") { "$it – ${Elm327.describe(it)}" }) +
+                        (if (mode == "0A" && codes.isNotEmpty()) "\n\nPermanentes não saem com “Apagar”: somem sozinhos " +
+                                "depois que a central confere, rodando, que o defeito acabou." else "") +
+                        "\n\nResposta da central: $raw"
             }
         }
     }
@@ -1051,12 +1156,39 @@ class MainActivity : Activity() {
             .setTitle("Apagar códigos de falha?")
             .setMessage("Faça com a ignição LIGADA e o motor DESLIGADO. Se o defeito continuar, o código volta.")
             .setPositiveButton("Apagar") { _, _ ->
+                diagOut.text = "Apagando..."
                 jobs.put {
-                    val ok = e.clearDtcs()
-                    ui.post { diagOut.text = if (ok) "Códigos apagados." else "A central não confirmou o apagamento." }
+                    val err = e.clearDtcs()
+                    // confere lendo de novo
+                    val left = if (err == null) { Thread.sleep(500); e.readDtcs("03") } else emptyList()
+                    ui.post {
+                        diagOut.text = when {
+                            err != null -> "Não apagou: $err"
+                            left.isEmpty() -> "Códigos apagados (conferido: nenhum código armazenado)."
+                            else -> "A central aceitou o apagar, mas ${left.size} código(s) voltaram na hora " +
+                                    "(defeito ainda presente): " + left.joinToString(", ")
+                        }
+                    }
                 }
             }
             .setNegativeButton("Cancelar", null).show()
+    }
+
+    /** Log da comunicação: dá para copiar ou compartilhar (WhatsApp, e-mail...) para conferir o que aconteceu. */
+    private fun showLog() {
+        val txt = CommLog.text().ifEmpty { "(vazio: toque em Conectar e volte aqui)" }
+        val tv = text(txt, 11f).apply { typeface = Typeface.MONOSPACE; setTextIsSelectable(true); setPadding(dp(12), dp(8), dp(12), dp(8)) }
+        val sv = ScrollView(this).apply { addView(tv) }
+        sv.post { sv.fullScroll(View.FOCUS_DOWN) }
+        AlertDialog.Builder(this).setTitle("Log da comunicação").setView(sv)
+            .setPositiveButton("Compartilhar") { _, _ ->
+                val info = "LeitorECU ${packageManager.getPackageInfo(packageName, 0).versionName} • Android ${Build.VERSION.RELEASE} • " +
+                        "${Build.MANUFACTURER} ${Build.MODEL}\n\n"
+                startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain")
+                    .putExtra(Intent.EXTRA_SUBJECT, "Log LeitorECU").putExtra(Intent.EXTRA_TEXT, info + txt), "Enviar log"))
+            }
+            .setNeutralButton("Limpar") { _, _ -> CommLog.clear() }
+            .setNegativeButton("Fechar", null).show()
     }
 
     // ---------- Bytes ----------
@@ -1130,11 +1262,11 @@ class MainActivity : Activity() {
                     setStatus("Conectando no adaptador Wi-Fi $host:$port...")
                     opener = { WifiLink(host, port).connect() }
                 } else {
-                    val dev = findDevice() ?: throw Exception(
-                        "Adaptador OBD não encontrado. Ligue a ignição, pareie o adaptador no Bluetooth do aparelho " +
-                                "(PIN 1234 ou 0000) e feche outro app OBD.")
+                    val (dev, ble) = findDevice() ?: throw Exception(
+                        "Adaptador OBD não encontrado. Ligue a ignição e feche outro app OBD. Para ver tudo o que este " +
+                                "aparelho enxerga: menu ⋮ → Escolher adaptador Bluetooth.")
                     cfg.edit().putString("addr", dev.address).apply()
-                    val ble = dev.type == BluetoothDevice.DEVICE_TYPE_LE
+                    CommLog.add("Adaptador: ${dev.name ?: "(sem nome)"} ${dev.address}, tipo Android ${dev.type}, conectar por ${if (ble) "BLE" else "Bluetooth comum"}")
                     setStatus("Abrindo ${dev.name ?: dev.address} (${if (ble) "Bluetooth LE" else "Bluetooth"})...")
                     opener = if (ble) ({ BleLink(this, dev).connect() }) else ({ SppLink(dev).connect(adapter()) })
                 }
@@ -1176,40 +1308,133 @@ class MainActivity : Activity() {
      * Procura o adaptador: primeiro os PAREADOS (Bluetooth clássico, o comum nas multimídias: o último usado ou
      * um com nome de OBD/ELM...), depois faz um scan Bluetooth LE por ~8 s.
      */
-    private fun findDevice(): BluetoothDevice? {
-        val ad = adapter() ?: return null
-        val saved = getSharedPreferences("cfg", 0).getString("addr", null)
+    /**
+     * Devolve o adaptador e COMO conectar (true = BLE), pelo jeito que ele foi achado. Não dá para confiar no "tipo"
+     * do Android: ELM327 de modo duplo (OBDII + OBDBLE) aparece como DUAL e ia para o Bluetooth comum, que a
+     * multimídia nem enxerga.
+     */
+    private fun findDevice(): Pair<BluetoothDevice, Boolean>? {
+        val ad = adapter() ?: run {
+            CommLog.add("Bluetooth: este aparelho não oferece Bluetooth aos apps (BluetoothAdapter = null)")
+            return null
+        }
+        val cfg = getSharedPreferences("cfg", 0)
+        val saved = cfg.getString("addr", null)
+        val kind = cfg.getString("addr_kind", null)      // escolhido à mão: "classic" ou "le"
         val bonded = try { ad.bondedDevices ?: emptySet() } catch (_: SecurityException) { emptySet() }
-        bonded.firstOrNull { it.address == saved }?.let { return it }
+        if (!bluetoothLogged) {
+            bluetoothLogged = true
+            CommLog.add("Bluetooth: ligado=${ad.isEnabled}, BLE=${ad.bluetoothLeScanner != null}, Android ${Build.VERSION.RELEASE}, " +
+                    "localização=${locationOn()}")
+            CommLog.add("Pareados (${bonded.size}): " + bonded.joinToString("; ") { "${it.name} ${it.address} tipo ${it.type}" })
+        }
+        fun le(d: BluetoothDevice?) = d?.let { it to true }
+        fun classic(d: BluetoothDevice?) = d?.let { it to false }
+        fun byType(d: BluetoothDevice?) = d?.let { it to (it.type == BluetoothDevice.DEVICE_TYPE_LE) }
+        if (saved != null && kind == "classic")
+            return classic(bonded.firstOrNull { it.address == saved } ?: ad.getRemoteDevice(saved))   // pede o PIN se não pareado
+        // escolhido como BLE: procura por 8 s; se a busca não trouxer, conecta direto pelo endereço (funciona sem nome)
+        // se o escolhido não aparecer, mas aparecer outro ELM327 (serviço FFF0/FFE0), usa o outro: escolher errado na
+        // lista (ex.: um "sem nome" que não era o ELM) não pode deixar o app preso
+        if (saved != null && kind == "le") return le(scanBle(ad, saved) ?: ad.getRemoteDevice(saved))
+        byType(bonded.firstOrNull { it.address == saved })?.let { return it }
         val pairedObd = bonded.firstOrNull { d -> val n = (d.name ?: "").uppercase(); OBD_NAMES.any { it in n } }
         // o último adaptador que funcionou era BLE (não pareado): procura ele primeiro; o pareado fica de reserva
-        if (saved == null && pairedObd != null) return pairedObd
-        return scanBle(ad, saved) ?: pairedObd
+        if (saved == null && pairedObd != null) return byType(pairedObd)
+        return le(scanBle(ad, saved)) ?: byType(pairedObd) ?: classic(discoverClassic(ad))
     }
 
-    private fun scanBle(ad: BluetoothAdapter, saved: String?): BluetoothDevice? {
-        val scanner = ad.bluetoothLeScanner ?: return null
-        setStatus("Procurando adaptador Bluetooth LE...")
+    @Volatile private var bluetoothLogged = false
+
+    /** Android 6–11: sem a Localização LIGADA a busca Bluetooth não acha nada (e não avisa). */
+    private fun locationOn(): Boolean = try {
+        if (Build.VERSION.SDK_INT >= 28) (getSystemService(Context.LOCATION_SERVICE) as android.location.LocationManager).isLocationEnabled
+        else android.provider.Settings.Secure.getInt(contentResolver, android.provider.Settings.Secure.LOCATION_MODE, 0) != 0
+    } catch (_: Exception) { true }
+
+    private fun needsLocationWarning() = Build.VERSION.SDK_INT < 31 && !locationOn()
+
+    /** Busca Bluetooth comum (ELM327 clássico NÃO pareado) por até 12 s; devolve o primeiro com nome de OBD. */
+    private fun discoverClassic(ad: BluetoothAdapter, ms: Long = 12_000, all: ((BluetoothDevice, String?) -> Unit)? = null): BluetoothDevice? {
+        setStatus("Procurando adaptador Bluetooth comum (não pareado)...")
         var found: BluetoothDevice? = null
+        val lock = Object()
+        val rx = object : android.content.BroadcastReceiver() {
+            override fun onReceive(c: Context, i: Intent) {
+                if (i.action != BluetoothDevice.ACTION_FOUND) return
+                val d: BluetoothDevice = (if (Build.VERSION.SDK_INT >= 33)
+                    i.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE, BluetoothDevice::class.java)
+                else @Suppress("DEPRECATION") i.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE)) ?: return
+                val name = i.getStringExtra(BluetoothDevice.EXTRA_NAME) ?: d.name
+                CommLog.add("  achou (comum): ${name ?: "?"} ${d.address}")
+                all?.invoke(d, name)
+                if (all == null && OBD_NAMES.any { it in (name ?: "").uppercase() }) synchronized(lock) {
+                    if (found == null) { found = d; lock.notifyAll() }
+                }
+            }
+        }
+        try {
+            registerReceiver(rx, android.content.IntentFilter(BluetoothDevice.ACTION_FOUND))
+            if (!ad.startDiscovery()) CommLog.add("  a busca de Bluetooth comum não iniciou")
+            synchronized(lock) { if (found == null) lock.wait(ms) }
+        } catch (e: Exception) {
+            CommLog.add("  busca comum falhou: ${e.message}")
+        } finally {
+            try { ad.cancelDiscovery() } catch (_: Exception) {}
+            try { unregisterReceiver(rx) } catch (_: Exception) {}
+        }
+        return found
+    }
+
+    private fun scanBle(ad: BluetoothAdapter, saved: String?, onlySaved: Boolean = false): BluetoothDevice? {
+        val scanner = ad.bluetoothLeScanner ?: return null
+        if (needsLocationWarning()) {
+            setStatus("A Localização está DESLIGADA: neste Android a busca Bluetooth não acha nada sem ela. Ligue a Localização.")
+            Thread.sleep(2500)
+        }
+        setStatus("Procurando adaptador Bluetooth LE...")
+        var found: BluetoothDevice? = null       // o salvo
+        var other: BluetoothDevice? = null       // outro que parece ELM327 (nome ou serviço)
         val lock = Object()
         val cb = object : ScanCallback() {
             override fun onScanResult(type: Int, r: ScanResult) {
                 val name = (r.scanRecord?.deviceName ?: r.device.name ?: "").uppercase()
-                if (r.device.address == saved || OBD_NAMES.any { it in name }) synchronized(lock) {
-                    if (found == null) { found = r.device; lock.notifyAll() }
+                synchronized(lock) {
+                    if (r.device.address == saved) {
+                        if (found == null) { found = r.device; lock.notifyAll() }
+                    } else if (!onlySaved && other == null && (OBD_NAMES.any { it in name } || elmLike(r))) {
+                        other = r.device
+                        CommLog.add("  BLE: parece ELM327: ${name.ifEmpty { "(sem nome)" }} ${r.device.address}")
+                        if (saved == null) lock.notifyAll()
+                    }
                 }
             }
+            override fun onScanFailed(errorCode: Int) { CommLog.add("  busca BLE falhou: código $errorCode") }
         }
-        try { scanner.startScan(cb) } catch (_: Exception) { return null }
-        synchronized(lock) { if (found == null) lock.wait(8000) }
+        try { scanner.startScan(null, fastScan(), cb) } catch (e: Exception) { CommLog.add("  busca BLE não iniciou: ${e.message}"); return null }
+        // espera o salvo por até 8 s; sem salvo, para no primeiro ELM327
+        synchronized(lock) { if (found == null && !(saved == null && other != null)) lock.wait(8000) }
         try { scanner.stopScan(cb) } catch (_: Exception) {}
-        return found
+        return found ?: other
+    }
+
+    /** Busca BLE rápida (o modo padrão, econômico, demora a mostrar os aparelhos em algumas multimídias). */
+    private fun fastScan(): android.bluetooth.le.ScanSettings =
+        android.bluetooth.le.ScanSettings.Builder().setScanMode(android.bluetooth.le.ScanSettings.SCAN_MODE_LOW_LATENCY).build()
+
+    /**
+     * O ELM327 BLE anuncia o serviço FFF0 (ou FFE0 / 18F0 em outros clones). Na multimídia o NOME muitas vezes não
+     * chega (busca sem "resposta de varredura"), então é pelo serviço que dá para reconhecer.
+     */
+    private fun elmLike(r: ScanResult): Boolean {
+        val uu = r.scanRecord?.serviceUuids?.map { it.uuid.toString().substring(4, 8).lowercase() } ?: return false
+        return uu.any { it == "fff0" || it == "ffe0" || it == "18f0" }
     }
 
     private fun openAndInit() {
         val l = opener!!.invoke()
         link = l
-        val e = Elm327(l) { }
+        val e = Elm327(l)
         if (!e.initialize { setStatus(it) }) {
             l.close()
             throw Exception("O adaptador respondeu, mas a central não. A ignição está ligada?")
